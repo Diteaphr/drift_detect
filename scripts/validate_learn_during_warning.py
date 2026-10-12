@@ -24,7 +24,9 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
+import statistics
 import sys
 import time
 import traceback
@@ -34,6 +36,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+from src.ecpf import load_drift_intervals_file  # noqa: E402
 
 DATA = ROOT / "data" / "dataset_0921"
 OUT = ROOT / "outputs" / "warning_learning_2x2"
@@ -55,7 +59,11 @@ ARMS = [f"{w}_{d}" for d in ("base", "e10bft") for w in ("freeze", "learn")]
 
 WARM_START = 200
 STRIDE = 50
-GT_TOLERANCE = 1500      # same as core.run.GT_TOLERANCE
+# Detection scoring follows docs/ECPF_改善誤讀解法_研究報告.md §1.2 (E11 on),
+# ported from scripts/run_e1_e2.py and diagnose_regression_fp.classify() on the
+# tag archive/ecpf-misread-2026-10.
+SCORE_EXT = 3000         # scoring window = GT interval + this many steps
+ECHO_GAP = 3000          # out-of-window event this soon after a hit GT start = echo
 POST_WINDOWS = (1000, 5000)
 RECOVERY_HORIZON = 10_000
 RECOVERY_RATIO = 0.95    # same as core.metrics.RECOVERY_RATIO
@@ -122,6 +130,51 @@ def gt_drift_rows(res: Any, key: Dict[str, Any]) -> List[Dict[str, Any]]:
     return rows
 
 
+def score_events(events: List[Dict[str, Any]], intervals: List[Tuple[int, int]],
+                 n: int) -> Dict[str, Any]:
+    """Label each event by its warning time: hit (first in an unclaimed window),
+    echo_inwin (in a claimed window, not an FP), echo (outside, within ECHO_GAP
+    of a hit GT start), orphan (the rest). FP = echo + orphan. Excess hits = hits
+    minus those a drift-blind Poisson detector at this run's out-of-window
+    false-alarm rate would score by chance."""
+    windows = [(s, e + SCORE_EXT) for s, e in intervals]
+    starts = [s for s, _ in intervals]
+    claimed, hit_starts, delays = set(), set(), []
+    count = {"hit": 0, "echo_inwin": 0, "echo": 0, "orphan": 0}
+    for wt in sorted(int(e["warning_t"]) for e in events):
+        win = next((k for k, (s, e) in enumerate(windows) if s <= wt <= e), None)
+        prev_gt = max((s for s in starts if s <= wt), default=None)
+        if win is not None and win not in claimed:
+            claimed.add(win)
+            hit_starts.add(starts[win])
+            delays.append(wt - starts[win])
+            label = "hit"
+        elif win is not None:
+            label = "echo_inwin"
+        elif prev_gt is not None and prev_gt in hit_starts and wt - prev_gt <= ECHO_GAP:
+            label = "echo"
+        else:
+            label = "orphan"
+        count[label] += 1
+    fp = count["echo"] + count["orphan"]
+
+    clipped = sorted((s, min(e, n)) for s, e in windows)
+    cover, end = 0, WARM_START
+    for s, e in clipped:  # length of the union of the windows
+        cover += max(0, e - max(s, end))
+        end = max(end, e)
+    outside = n - WARM_START - cover
+    lam = fp / outside if outside > 0 else 0.0
+    chance = float(sum(1 - math.exp(-lam * (e - s)) for s, e in clipped))
+    first = starts[0] if starts else None
+    return dict(
+        tp=count["hit"], fp=fp, echo=count["echo"], orphan=count["orphan"],
+        echo_inwin=count["echo_inwin"], chance_hits=chance, excess_hits=count["hit"] - chance,
+        pre_drift_fp=sum(1 for e in events if first is not None and e["warning_t"] < first),
+        median_delay=statistics.median(delays) if delays else None,
+    )
+
+
 def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
     import core.run as cr
     from src.pipeline import load_recurring_stream_pair as _load
@@ -167,19 +220,14 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
     rw = [v for t, v in rolls if in_warn(t)]
     ro = [v for t, v in rolls if not in_warn(t)]
 
-    # Detection scoring: an event is a TP if its warning start falls within
-    # GT_TOLERANCE of a not-yet-matched true drift (either side).
     gts = sorted(res.gt_times)
-    matched = set()
-    tp, delays = 0, []
-    for e in res.events:
-        w = e["warning_t"]
-        cand = [g for g in gts if g not in matched and abs(w - g) <= GT_TOLERANCE]
-        if cand:
-            g = min(cand, key=lambda g: abs(w - g))
-            matched.add(g)
-            tp += 1
-            delays.append(e["confirmation_t"] - g)
+    # GT intervals that start inside the warm-up are not scored (E11 rule).
+    gt_file = Path(job["path"]).with_name(Path(job["path"]).stem + "_drift_times.txt")
+    ivs = load_drift_intervals_file(str(gt_file)) if gt_file.exists() else []
+    ivs = sorted((int(a), int(b)) for a, b in ivs if WARM_START <= a < n)
+    if not ivs:
+        # Streams without interval files (real data) have no ground truth.
+        ivs = [(g, g) for g in gts if WARM_START <= g < n]
 
     det = [e["details"] for e in res.events]
     reused_older = sum(1 for d in det
@@ -196,8 +244,8 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
         roll_acc_outside_warning=sum(ro) / len(ro) if ro else None,
         frac_in_warning=sum(b - a for a, b in spans) / n if n else None,
         n_warnings=len(spans),
-        n_events=len(res.events), tp=tp, fp=len(res.events) - tp,
-        mean_delay=sum(delays) / len(delays) if delays else None,
+        n_events=len(res.events), n_scored_gt=len(ivs),
+        **score_events(res.events, ivs, n),
         reused_older=reused_older, reuse_beats_new=reuse_beats_new,
         leader_swaps=res.leader_swaps,
         roll_curve=json.dumps([[t, round(v, 4)] for t, v in rolls[::10]]),
@@ -218,7 +266,8 @@ def _append(path: Path, rows: List[Dict[str, Any]], fields: List[str]) -> None:
 RUN_FIELDS = ["stream", "group", "task", "drift_type", "learner", "arm", "delta", "n", "n_gt",
               "elapsed", "preq_acc", "mean_roll_acc", "roll_acc_in_warning",
               "roll_acc_outside_warning", "frac_in_warning", "n_warnings", "n_events",
-              "tp", "fp", "mean_delay", "reused_older", "reuse_beats_new",
+              "n_scored_gt", "tp", "fp", "echo", "orphan", "echo_inwin", "chance_hits",
+              "excess_hits", "pre_drift_fp", "median_delay", "reused_older", "reuse_beats_new",
               "leader_swaps", "roll_curve", "warning_spans"]
 GT_FIELDS = ["stream", "group", "task", "drift_type", "learner", "arm", "gt_index", "gt_t",
              "acc_pre", "acc_trough", "drop", "recovery_steps", "recovered"] + \
@@ -240,6 +289,8 @@ def main() -> None:
                     help="detector_delta; E10bFT was validated at 0.05 (main defaults to 0.01)")
     ap.add_argument("--match", default="",
                     help="regex; keep only streams whose path matches")
+    ap.add_argument("--streams-from", default="",
+                    help="comma list of earlier runs.csv files; keep only the streams they ran")
     ap.add_argument("--smoke", action="store_true", help="2 streams x ht, 5k samples")
     args = ap.parse_args()
 
@@ -252,6 +303,12 @@ def main() -> None:
     if args.match:
         import re
         streams = [s for s in streams if re.search(args.match, s["path"])]
+    if args.streams_from:
+        keep = set()
+        for f in args.streams_from.split(","):
+            with open(f) as fh:
+                keep |= {r["stream"] for r in csv.DictReader(fh)}
+        streams = [s for s in streams if str(Path(s["path"]).relative_to(DATA)) in keep]
     if args.per_type > 0:
         # Round-robin over sub-kinds (recurring_sudden / _gradual / _incremental)
         # so the first N of a folder are not all one variant.
