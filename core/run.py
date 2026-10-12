@@ -151,8 +151,6 @@ def build_pipeline(opts: Dict[str, Any]) -> ConceptDriftPipeline:
         # Off reproduces runs made before the leader kept learning
         # through an open warning window.
         ecpf_learn_during_warning=opts.get("learn_during_warning", True),
-        ecpf_detector_one_sided=opts.get("one_sided", False),
-        ecpf_drift_one_sided=opts.get("drift_one_sided"),
         ecpf_warning_release_after=int(opts.get("warning_release_after", 0)),
     )
     return ConceptDriftPipeline(cfg)

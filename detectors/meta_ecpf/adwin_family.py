@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Dict, Tuple
 
 from river import drift
 
@@ -10,27 +10,36 @@ from .seed import SEEDDetector
 from .seqdrift2 import SeqDrift2Detector
 
 
+class _OneSidedADWIN(drift.ADWIN):
+    """MOA ``ADWINChangeDetector`` semantics (Waikato/moa 585577f, 2017): report a cut
+    only if the estimate rose. A suppressed cut keeps its post-cut window, exactly as
+    MOA does -- river would otherwise wipe the whole window on the next update."""
+
+    def update(self, x):
+        if self.drift_detected:
+            self._reset()
+        before = self.estimation
+        self._drift_detected = self._helper.update(x)
+        if self._drift_detected and self.estimation <= before:
+            self._drift_detected = False
+        return self
+
+
 class _ADWINAdapter:
     def __init__(self, *, delta: float, min_num_instances: int, one_sided: bool = False) -> None:
         self.delta = float(delta)
         self.min_num_instances = int(min_num_instances)
-        # ADWIN fires on a change in either direction. On an error stream a
-        # drop means the model got better, which is not a drift; one_sided
-        # ignores those detections.
-        self.one_sided = bool(one_sided)
-        self._detector = drift.ADWIN(delta=self.delta, grace_period=self.min_num_instances)
+        self._cls = _OneSidedADWIN if one_sided else drift.ADWIN
+        self._detector = self._cls(delta=self.delta, grace_period=self.min_num_instances)
         self.drift_detected = False
 
     def reset(self) -> None:
-        self._detector = drift.ADWIN(delta=self.delta, grace_period=self.min_num_instances)
+        self._detector = self._cls(delta=self.delta, grace_period=self.min_num_instances)
         self.drift_detected = False
 
     def update(self, value: float) -> bool:
-        before = self._detector.estimation
         self._detector.update(value)
         self.drift_detected = bool(self._detector.drift_detected)
-        if self.drift_detected and self.one_sided and self._detector.estimation <= before:
-            self.drift_detected = False
         return self.drift_detected
 
 
@@ -91,7 +100,6 @@ class ECPFAdwinFamilyDetector:
         warning_value_range: float = 1.0,
         drift_value_range: float = 1.0,
         one_sided: bool = False,
-        drift_one_sided: Optional[bool] = None,
     ) -> None:
         self.warning_detector_type = warning_detector_type.lower()
         self.drift_detector_type = drift_detector_type.lower()
@@ -118,7 +126,7 @@ class ECPFAdwinFamilyDetector:
             min_num_instances=self.min_num_instances,
             random_seed=self.random_seed + 1,
             value_range=self.drift_value_range,
-            one_sided=one_sided if drift_one_sided is None else drift_one_sided,
+            one_sided=one_sided,
         )
 
     @classmethod
@@ -155,6 +163,10 @@ class ECPFAdwinFamilyDetector:
     def reset(self) -> None:
         self._warn.reset()
         self._drift.reset()
+
+    def reset_warning(self) -> None:
+        """Re-baseline only the warning arm (used by the warning timeout)."""
+        self._warn.reset()
 
     def update(self, err: float) -> Tuple[bool, bool]:
         return self.update_values(err, err)
