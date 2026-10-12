@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -151,8 +151,9 @@ def build_pipeline(opts: Dict[str, Any]) -> ConceptDriftPipeline:
         # Off reproduces runs made before the leader kept learning
         # through an open warning window.
         ecpf_learn_during_warning=opts.get("learn_during_warning", True),
-        ecpf_warning_release_after=int(opts.get("warning_release_after", 0)),
     )
+    # Any other PipelineConfig field, by name (batch experiments only).
+    cfg = replace(cfg, **dict(opts.get("config_overrides") or {}))
     return ConceptDriftPipeline(cfg)
 
 

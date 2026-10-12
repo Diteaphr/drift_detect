@@ -276,14 +276,6 @@ class PipelineConfig:
     # reproduce runs made before this flag existed.
     ecpf_learn_during_warning: bool = True
 
-    # A departure from the paper in the ADWIN-based "detector" mode, off by
-    # default so earlier runs reproduce. The warning ADWIN fires a single step, not a zone, so a warning stayed
-    # open until a drift was confirmed -- sometimes for the rest of the
-    # stream. N > 0 closes it after N samples without another warning
-    # detection, as the paper's DDM leaves its warning zone; the buffer is
-    # kept for a drift that follows. 0 = stay open until drift.
-    ecpf_warning_release_after: int = 0
-
     # Error history the Type-LDD drift-type classifier reads at confirmation.
     #
     # It used to read StreamBuffer, which (a) is cleared at every ECPF

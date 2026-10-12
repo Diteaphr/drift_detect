@@ -194,7 +194,6 @@ class ConceptDriftPipeline:
         self._ecpf_warning_active = False
         self._ecpf_warning_start_idx: Optional[int] = None
         self._ecpf_buffer: List[Tuple[np.ndarray, float]] = []
-        self._ecpf_last_warning_idx = -1
         self._ecpf_oracle_started: set = set()
         self._ecpf_ring: deque = deque(maxlen=5000)
         # Frozen-reference detector input (see config.ecpf_reference_signal).
@@ -775,9 +774,6 @@ class ConceptDriftPipeline:
                     extra=ref_extra,
                 )
 
-                if is_warning:
-                    self._ecpf_last_warning_idx = int(index)
-
                 # Warning timeout: an unconfirmed warning that stays open for
                 # thousands of steps poisons everything downstream -- a later
                 # confirmation (even of a REAL drift) is stamped with the stale
@@ -810,19 +806,6 @@ class ConceptDriftPipeline:
                         self._ecpf_detector.combo_name,
                     )
 
-                release = int(self.config.ecpf_warning_release_after or 0)
-                if (
-                    release > 0
-                    and self._ecpf_warning_active
-                    and not is_drift
-                    and index - self._ecpf_last_warning_idx >= release
-                ):
-                    # Quiet for `release` samples: leave the warning and train
-                    # again. The buffer stays, as in MOA ECPF, for a drift that
-                    # follows; the next warning starts a fresh one.
-                    self._ecpf_warning_active = False
-                    self._ecpf_warning_start_idx = None
-
                 if (
                     self._ecpf_warning_active
                     and getattr(self._ecpf_detector, "zone", False)
@@ -840,9 +823,7 @@ class ConceptDriftPipeline:
                         (np.asarray(x_.ravel(), dtype=np.float64).copy(), float(y_true))
                     )
 
-                if is_drift and self._ecpf_buffer and (
-                    self._ecpf_warning_active or release > 0
-                ):
+                if is_drift and self._ecpf_warning_active and self._ecpf_buffer:
                     self._handle_ecpf_drift(
                         self._ecpf_buffer[:],
                         int(self._ecpf_warning_start_idx if self._ecpf_warning_start_idx is not None else index),

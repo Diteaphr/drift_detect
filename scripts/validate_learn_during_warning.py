@@ -3,10 +3,16 @@
 The paper (Anderson et al., ESWA 2019, §3 / Algorithm 1 line 6) and the MOA
 reference ``ECPF.java`` both *stop* training while a warning is open; commit
 f34933e made that optional (``ecpf_learn_during_warning``). This script runs
-every stream twice -- frozen (paper) vs learning -- with everything else
-identical, and records one row per run to ``runs.csv`` plus one row per
-ground-truth drift to ``gt_drifts.csv``. Rerunning resumes: finished
-(stream, learner, arm) triples are skipped.
+every stream under a 2x2 design with everything else identical:
+
+    warning  freeze | learn        (ecpf_learn_during_warning)
+    detector base   | e10bft       (docs/實驗脈絡總覽.md, "主方法 E10bFT")
+
+Both detector levels close a warning left open longer than WARNING_TIMEOUT
+steps, as E10bFT and its baseline baseT do, so "base" here is baseT. Arm
+names are "<warning>_<detector>", e.g. learn_e10bft. One row per run goes to
+``runs.csv`` plus one row per ground-truth drift to ``gt_drifts.csv``.
+Rerunning resumes: finished (stream, learner, arm) triples are skipped.
 
     python scripts/validate_learn_during_warning.py --smoke        # 2 streams, 5k
     python scripts/validate_learn_during_warning.py --workers 6    # everything
@@ -30,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 DATA = ROOT / "data" / "dataset_0921"
-OUT = ROOT / "outputs" / "warning_learning_validation"
+OUT = ROOT / "outputs" / "warning_learning_2x2"
 
 LEARNERS: Dict[str, Tuple[str, Dict[str, Any]]] = {
     "ht": ("ht", {}),
@@ -39,6 +45,13 @@ LEARNERS: Dict[str, Tuple[str, Dict[str, Any]]] = {
 }
 # Rough per-100k-sample cost, used only to start the longest jobs first.
 COST = {"ht": 1, "hf": 7, "hf_all": 11}
+
+# E10bFT as documented in docs/實驗脈絡總覽.md, minus the regression-only
+# ecpf_guard_frozen_scale (every stream here is classification).
+WARNING_TIMEOUT = 1000
+E10BFT = dict(ecpf_reference_signal=True, ecpf_reference_warmup=500,
+              ecpf_leader_guard=True)
+ARMS = [f"{w}_{d}" for d in ("base", "e10bft") for w in ("freeze", "learn")]
 
 WARM_START = 200
 STRIDE = 50
@@ -128,9 +141,14 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
     cr.load_recurring_stream_pair = _load_tolerant
 
     mt, kw = LEARNERS[job["learner"]]
+    warning, detector = job["arm"].split("_")
+    overrides = dict(ecpf_detector_warning_timeout=WARNING_TIMEOUT)
+    if detector == "e10bft":
+        overrides.update(E10BFT)
     opts = dict(cr.DEFAULT_OPTS, model_type=mt, model_kwargs=kw,
-                learn_during_warning=job["arm"].startswith("learn"),
-                warning_release_after=job.get("release_after", 0))
+                detector_delta=job["delta"],
+                learn_during_warning=warning == "learn",
+                config_overrides=overrides)
     key = {k: job[k] for k in ("stream", "group", "task", "drift_type", "learner", "arm")}
     t0 = time.perf_counter()
     try:
@@ -171,7 +189,7 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
 
     run = dict(
         key,
-        n=n, n_gt=len(gts), elapsed=round(time.perf_counter() - t0, 1),
+        delta=job["delta"], n=n, n_gt=len(gts), elapsed=round(time.perf_counter() - t0, 1),
         preq_acc=res.preq_acc,
         mean_roll_acc=sum(v for _, v in rolls) / len(rolls) if rolls else None,
         roll_acc_in_warning=sum(rw) / len(rw) if rw else None,
@@ -197,7 +215,7 @@ def _append(path: Path, rows: List[Dict[str, Any]], fields: List[str]) -> None:
         w.writerows(rows)
 
 
-RUN_FIELDS = ["stream", "group", "task", "drift_type", "learner", "arm", "n", "n_gt",
+RUN_FIELDS = ["stream", "group", "task", "drift_type", "learner", "arm", "delta", "n", "n_gt",
               "elapsed", "preq_acc", "mean_roll_acc", "roll_acc_in_warning",
               "roll_acc_outside_warning", "frac_in_warning", "n_warnings", "n_events",
               "tp", "fp", "mean_delay", "reused_older", "reuse_beats_new",
@@ -216,16 +234,19 @@ def main() -> None:
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--per-type", type=int, default=0,
                     help="keep only the first N streams of each (task, drift_type); 0 = all")
-    ap.add_argument("--arms", default="freeze,learn",
-                    help="comma list; an arm ending in _release uses --release-after")
-    ap.add_argument("--release-after", type=int, default=500,
-                    help="ecpf_warning_release_after for *_release arms")
+    ap.add_argument("--arms", default=",".join(ARMS),
+                    help="comma list from " + ", ".join(ARMS))
+    ap.add_argument("--delta", type=float, default=0.05,
+                    help="detector_delta; E10bFT was validated at 0.05 (main defaults to 0.01)")
     ap.add_argument("--match", default="",
                     help="regex; keep only streams whose path matches")
     ap.add_argument("--smoke", action="store_true", help="2 streams x ht, 5k samples")
     args = ap.parse_args()
 
     out = Path(args.out)
+    bad = set(args.arms.split(",")) - set(ARMS)
+    if bad:
+        ap.error(f"unknown arms {sorted(bad)}; choose from {ARMS}")
     streams = [s for s in discover_streams() if s["group"] in args.groups.split(",")]
     learners = args.learners.split(",")
     if args.match:
@@ -268,7 +289,7 @@ def main() -> None:
                 if (name, lr, arm) in done:
                     continue
                 jobs.append(dict(s, stream=name, learner=lr, arm=arm, max_steps=args.max_steps,
-                                 release_after=args.release_after if arm.endswith("_release") else 0))
+                                 delta=args.delta))
     jobs.sort(key=lambda j: -COST[j["learner"]])
     print(f"{len(jobs)} runs to do ({len(done)} already done) -> {out}", flush=True)
 
@@ -276,7 +297,7 @@ def main() -> None:
     with Pool(args.workers) as pool:
         for i, r in enumerate(pool.imap_unordered(run_one, jobs), 1):
             k = r["key"]
-            tag = f"[{i}/{len(jobs)} {time.time() - t0:6.0f}s] {k['learner']:6} {k['arm']:6} {k['stream']}"
+            tag = f"[{i}/{len(jobs)} {time.time() - t0:6.0f}s] {k['learner']:6} {k['arm']:13} {k['stream']}"
             if "error" in r:
                 print(tag, "ERROR\n", r["error"], flush=True)
                 with (out / "errors.log").open("a") as f:
