@@ -21,21 +21,23 @@ from .type_ldd.infer import load_classifier
 from .type_ldd.infer import TypeLDDClassifier
 
 
-_classifier: Optional[TypeLDDClassifier] = None
+_classifiers: dict = {}
 
 
-def _ensure_classifier() -> TypeLDDClassifier:
-    global _classifier
-    if _classifier is None:
-        _classifier = load_classifier()  # defaults to checkpoints/type_ldd
-    return _classifier
+def _ensure_classifier(checkpoint_dir: Optional[str] = None) -> TypeLDDClassifier:
+    """One loaded classifier per checkpoint; None = checkpoints/type_ldd."""
+    key = checkpoint_dir or ""
+    if key not in _classifiers:
+        _classifiers[key] = load_classifier(checkpoint_dir)
+    return _classifiers[key]
 
 
 def classify_drift_type(
     prediction_errors: np.ndarray,
     drift_timestamp: int,
+    checkpoint_dir: Optional[str] = None,
 ) -> DriftType:
     """Pipeline-facing API: errors -> Type-LDD 50-d gaps -> sudden/gradual/incremental."""
-    clf = _ensure_classifier()
+    clf = _ensure_classifier(checkpoint_dir)
     return clf.predict_errors(prediction_errors, drift_timestamp=int(drift_timestamp))
 

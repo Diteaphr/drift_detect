@@ -162,6 +162,35 @@ class PipelineConfig:
     # reproduce runs made before this flag existed.
     ecpf_learn_during_warning: bool = True
 
+    # Two departures from the paper in the ADWIN-based "detector" mode,
+    # each off by default so earlier runs reproduce:
+    #
+    # ADWIN fires on a change in either direction, so a drop in error (the
+    # model getting better) can open a warning and freeze the learner.
+    # One-sided keeps only detections where the error went up.
+    ecpf_detector_one_sided: bool = False
+    # Same for the drift-confirmation ADWIN; None = follow the warning one.
+    ecpf_drift_one_sided: Optional[bool] = None
+    # The warning ADWIN fires a single step, not a zone, so a warning stayed
+    # open until a drift was confirmed -- sometimes for the rest of the
+    # stream. N > 0 closes it after N samples without another warning
+    # detection, as the paper's DDM leaves its warning zone; the buffer is
+    # kept for a drift that follows. 0 = stay open until drift.
+    ecpf_warning_release_after: int = 0
+
+    # Error history the Type-LDD drift-type classifier reads at confirmation.
+    #
+    # It used to read StreamBuffer, which (a) is cleared at every ECPF
+    # confirmation, (b) caps at 3,000 samples, and (c) stores |y_true - y_pred|
+    # -- on K>2 labels that is a class-index distance (0 read as 3 -> 3.0),
+    # not an error. The classifier needs (L+1)*n samples of 0/1 error: 765 for
+    # the default checkpoint, up to 10,050 for type_ldd_l200_n50, so every
+    # larger checkpoint was running on padding. This keeps its own 0/1 history
+    # that is never cleared. 0 = old behaviour (read StreamBuffer).
+    type_ldd_history_len: int = 20_000
+    # Checkpoint directory for the classifier; None = checkpoints/type_ldd.
+    type_ldd_checkpoint: Optional[str] = None
+
     # --- UQ Warning Layer (Hoeffding Forest uncertainty-based early warning) ---
     # UQ scalar extraction mode:
     # "mi_like" | "vote_disagreement" | "predictive_entropy" | "variance_eu"

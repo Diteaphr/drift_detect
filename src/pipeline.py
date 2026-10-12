@@ -78,6 +78,9 @@ class ConceptDriftPipeline:
     def __init__(self, config: Optional[PipelineConfig] = None):
         self.config = config or PipelineConfig()
         self.buffer = StreamBuffer(max_len=3000)
+        # 0/1 error history for the drift-type classifier; never cleared.
+        _hl = int(getattr(self.config, "type_ldd_history_len", 0) or 0)
+        self._type_err_hist: Optional[deque] = deque(maxlen=_hl) if _hl > 0 else None
 
         # 準備多重代理訊號 (Multi-Indicators) 給支援的 Meta-detectors
         # 這裡組合了資料分布、短期錯誤率趨勢、以及模型不確定性 的多個代理指標
@@ -181,6 +184,7 @@ class ConceptDriftPipeline:
         self._ecpf_warning_active = False
         self._ecpf_warning_start_idx: Optional[int] = None
         self._ecpf_buffer: List[Tuple[np.ndarray, float]] = []
+        self._ecpf_last_warning_idx = -1
         self._ecpf_oracle_started: set = set()
         self._ecpf_ring: deque = deque(maxlen=5000)
         self._ecpf_detector: Optional[ECPFAdwinFamilyDetector] = None
@@ -191,6 +195,8 @@ class ConceptDriftPipeline:
                     min_num_instances=self.config.ecpf_detector_min_instances,
                     delta=self.config.detector_delta,
                     delta_w=self.config.detector_delta_w,
+                    one_sided=self.config.ecpf_detector_one_sided,
+                    drift_one_sided=self.config.ecpf_drift_one_sided,
                 )
             else:
                 self._ecpf_detector = ECPFAdwinFamilyDetector(
@@ -202,6 +208,8 @@ class ConceptDriftPipeline:
                     random_seed=self.config.recurring_random_seed,
                     warning_value_range=self.config.ecpf_warning_value_range,
                     drift_value_range=self.config.ecpf_drift_value_range,
+                    one_sided=self.config.ecpf_detector_one_sided,
+                    drift_one_sided=self.config.ecpf_drift_one_sided,
                 )
 
         # UQ Warning Layer: UQ-only warning + error-based drift confirmation
@@ -351,6 +359,7 @@ class ConceptDriftPipeline:
                     (BaseModel._to_dict(x_flat), y_true, index)
                 )
                 self.buffer.append(y_true, y_pred, index, x=x_flat)
+                self._record_type_err(y_true, y_pred)
                 self._cold_start_count = getattr(self, '_cold_start_count', 0) + 1
                 if self._cold_start_count >= self.config.update_batch_size:
                     self._warm = True
@@ -376,6 +385,7 @@ class ConceptDriftPipeline:
             y_pred = float(self.prediction_model.predict(x_)[0])
 
         self.buffer.append(y_true, y_pred, index, x=x_flat)
+        self._record_type_err(y_true, y_pred)
         errors = self.buffer.get_errors()
         err = float(np.abs(y_true - y_pred))
 
@@ -459,6 +469,8 @@ class ConceptDriftPipeline:
                     warning_value, drift_value, is_warning, is_drift,
                 )
 
+                if is_warning:
+                    self._ecpf_last_warning_idx = int(index)
                 if is_warning and not self._ecpf_warning_active:
                     self._ecpf_warning_active = True
                     self._ecpf_warning_start_idx = int(index)
@@ -469,12 +481,27 @@ class ConceptDriftPipeline:
                         self._ecpf_detector.combo_name,
                     )
 
+                release = int(self.config.ecpf_warning_release_after or 0)
+                if (
+                    release > 0
+                    and self._ecpf_warning_active
+                    and not is_drift
+                    and index - self._ecpf_last_warning_idx >= release
+                ):
+                    # Quiet for `release` samples: leave the warning and train
+                    # again. The buffer stays, as in MOA ECPF, for a drift that
+                    # follows; the next warning starts a fresh one.
+                    self._ecpf_warning_active = False
+                    self._ecpf_warning_start_idx = None
+
                 if self._ecpf_warning_active:
                     self._ecpf_buffer.append(
                         (np.asarray(x_.ravel(), dtype=np.float64).copy(), float(y_true))
                     )
 
-                if is_drift and self._ecpf_warning_active and self._ecpf_buffer:
+                if is_drift and self._ecpf_buffer and (
+                    self._ecpf_warning_active or release > 0
+                ):
                     self._handle_ecpf_drift(
                         self._ecpf_buffer[:],
                         int(self._ecpf_warning_start_idx if self._ecpf_warning_start_idx is not None else index),
@@ -863,19 +890,34 @@ class ConceptDriftPipeline:
         )
         self.detections.append(out_detections[-1])
 
+    def _record_type_err(self, y_true: float, y_pred: float) -> None:
+        """Append one 0/1 error to the drift-type classifier's history."""
+        if self._type_err_hist is not None:
+            self._type_err_hist.append(
+                1.0 if int(round(float(y_pred))) != int(round(float(y_true))) else 0.0
+            )
+
     def _classify_type_ldd_at_confirmation(self) -> DriftType:
         """
-        Run Type-LDD at ECPF drift confirmation using errors from the live buffer.
+        Run Type-LDD at ECPF drift confirmation.
 
-        This is annotation only: ECPF reuse/merge/fade already happened in on_drift().
-        No sudden/gradual reset handlers are invoked on this path.
+        Reads the dedicated 0/1 error history (never cleared) unless
+        ``type_ldd_history_len`` is 0, in which case it falls back to the live
+        StreamBuffer as before. Annotation only: ECPF reuse/merge/fade already
+        happened in on_drift(); no reset handlers run on this path.
         """
-        errors_flat = self.buffer.get_errors()
+        if self._type_err_hist is not None:
+            errors_flat = np.fromiter(self._type_err_hist, dtype=np.float64)
+        else:
+            errors_flat = self.buffer.get_errors()
         if len(errors_flat) == 0:
             return DriftType.SUDDEN
-        # Last buffer position = confirmation step (errors appended in step()).
+        # Last position = confirmation step (errors appended in step()).
         err_idx = len(errors_flat) - 1
-        return classify_drift_type(errors_flat, err_idx)
+        return classify_drift_type(
+            errors_flat, err_idx,
+            checkpoint_dir=getattr(self.config, "type_ldd_checkpoint", None),
+        )
 
     # ------------------------------------------------------------------
     # Post-alert FIFO (RCD-like sample collection)

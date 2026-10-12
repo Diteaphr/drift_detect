@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 from river import drift
 
@@ -11,9 +11,13 @@ from .seqdrift2 import SeqDrift2Detector
 
 
 class _ADWINAdapter:
-    def __init__(self, *, delta: float, min_num_instances: int) -> None:
+    def __init__(self, *, delta: float, min_num_instances: int, one_sided: bool = False) -> None:
         self.delta = float(delta)
         self.min_num_instances = int(min_num_instances)
+        # ADWIN fires on a change in either direction. On an error stream a
+        # drop means the model got better, which is not a drift; one_sided
+        # ignores those detections.
+        self.one_sided = bool(one_sided)
         self._detector = drift.ADWIN(delta=self.delta, grace_period=self.min_num_instances)
         self.drift_detected = False
 
@@ -22,8 +26,11 @@ class _ADWINAdapter:
         self.drift_detected = False
 
     def update(self, value: float) -> bool:
+        before = self._detector.estimation
         self._detector.update(value)
         self.drift_detected = bool(self._detector.drift_detected)
+        if self.drift_detected and self.one_sided and self._detector.estimation <= before:
+            self.drift_detected = False
         return self.drift_detected
 
 
@@ -35,10 +42,11 @@ def _make_detector(
     min_num_instances: int,
     random_seed: int,
     value_range: float,
+    one_sided: bool = False,
 ):
     kind = detector_type.lower()
     if kind == "adwin":
-        return _ADWINAdapter(delta=delta, min_num_instances=min_num_instances)
+        return _ADWINAdapter(delta=delta, min_num_instances=min_num_instances, one_sided=one_sided)
     if kind == "seed":
         return SEEDDetector(
             role=role,
@@ -82,6 +90,8 @@ class ECPFAdwinFamilyDetector:
         random_seed: int = 42,
         warning_value_range: float = 1.0,
         drift_value_range: float = 1.0,
+        one_sided: bool = False,
+        drift_one_sided: Optional[bool] = None,
     ) -> None:
         self.warning_detector_type = warning_detector_type.lower()
         self.drift_detector_type = drift_detector_type.lower()
@@ -99,6 +109,7 @@ class ECPFAdwinFamilyDetector:
             min_num_instances=self.min_num_instances,
             random_seed=self.random_seed,
             value_range=self.warning_value_range,
+            one_sided=one_sided,
         )
         self._drift = _make_detector(
             self.drift_detector_type,
@@ -107,6 +118,7 @@ class ECPFAdwinFamilyDetector:
             min_num_instances=self.min_num_instances,
             random_seed=self.random_seed + 1,
             value_range=self.drift_value_range,
+            one_sided=one_sided if drift_one_sided is None else drift_one_sided,
         )
 
     @classmethod
