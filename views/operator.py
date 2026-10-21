@@ -18,10 +18,9 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from core import drift_type, insights, metrics
-from views.charts import type_pie
+from core import insights, metrics
 from core.run import (
-    DEFAULT_OPTS,
+    DASHBOARD_OPTS,
     ROLL_WINDOW,
     RunResult,
     RunState,
@@ -226,19 +225,6 @@ def _action_text(event: Dict[str, Any]) -> str:
     return "重新訓練新模型"
 
 
-def _type_badge(pred: drift_type.DriftTypePrediction) -> str:
-    """The drift-type slot, as one inline phrase for the card header.
-
-    The Type-LDD classifier's own label -- sudden / gradual / incremental --
-    shown verbatim; 待分類 only when it did not answer. What the words mean is
-    said once in the page footnote rather than on every card.
-    """
-    # Markdown badge directive (Streamlit >= 1.45): a filled pill, so the type
-    # reads as a tag rather than as part of the title text next to it.
-    conf = f"（信心 {pred.confidence_zh}）" if pred.confidence_zh else ""
-    return f":{pred.color}-badge[{pred.text}{conf}]"
-
-
 def _draw_events(result: RunResult) -> None:
     st.markdown("##### 漂移紀錄")
     if not result.events:
@@ -257,10 +243,7 @@ def _draw_events(result: RunResult) -> None:
         for col, i in zip(cols, order[row:row + 2]):
             e, imp = result.events[i], impacts[i]
             with col, st.container(border=True):
-                st.markdown(
-                    f"**#{i + 1}　第 {e['warning_t']:,} 筆**　"
-                    f"{_type_badge(drift_type.predict(e))}"
-                )
+                st.markdown(f"**#{i + 1}　第 {e['warning_t']:,} 筆**")
                 advice = insights.event_insight(result, i, imp)
                 st.caption(f"→ {_action_text(e)}" + (f"　{advice}" if advice else ""))
 
@@ -290,22 +273,18 @@ def _summary_markdown(result: RunResult, s: Dict[str, Any]) -> str:
 
     if result.events:
         lines += ["", "## 變化紀錄", "",
-                  "| # | 位置 | 型態 | 變化前 | 最低 | 恢復所需 | 系統做了什麼 |",
-                  "|---|---|---|---|---|---|---|"]
+                  "| # | 位置 | 變化前 | 最低 | 恢復所需 | 系統做了什麼 |",
+                  "|---|---|---|---|---|---|"]
         for i, (e, imp) in enumerate(zip(result.events, metrics.all_impacts(result)), 1):
-            pred = drift_type.predict(e)
             rec = ("尚未回復" if imp["recovery_steps"] is None
                    else f"{imp['recovery_steps']:,} 筆")
             lines.append(
-                f"| {i} | 第 {e['warning_t']:,} 筆 | {pred.text} | "
+                f"| {i} | 第 {e['warning_t']:,} 筆 | "
                 f"{pct(imp['acc_before'])} | {pct(imp['acc_trough'])} | {rec} | "
                 f"{_action_text(e)} |"
             )
 
-    lines += ["", "> 型態：Type-LDD 分類器（src/type_ldd）的判定 —— "
-                  "sudden 突變 / gradual 漸變 / incremental 緩慢累積；"
-                  "信心度尚未校準，暫不顯示。",
-              f"> 自然語言建議：{insights.PLACEHOLDER_NOTE}。"]
+    lines += ["", f"> 自然語言建議：{insights.PLACEHOLDER_NOTE}。"]
     return "\n".join(lines)
 
 
@@ -330,16 +309,10 @@ def _draw_summary(result: RunResult) -> None:
         help="從頭到尾累積的總成績",
     )
 
-    # Second row: type donut on the left, the 模型成本 slot on the right. The
-    # slot (core.metrics.operator_cost) is here so the layout and the demo
-    # already have the place; filling it later touches only core.
-    left, right = st.columns([2, 1])
-    with left:
-        if result.events:
-            st.caption("漂移型態")
-            st.altair_chart(type_pie(metrics.type_counts(result.events)),
-                            width="stretch")
-    with right:
+    # Second row: the 模型成本 slot (core.metrics.operator_cost), here so the
+    # layout and the demo already have the place; filling it later touches
+    # only core. Same width as one tile above.
+    with st.columns(4)[0]:
         cost = metrics.operator_cost(result)
         if cost is None:
             st.metric("模型成本", "—", help=metrics.OPERATOR_COST_NOTE)
@@ -438,7 +411,7 @@ def render() -> None:
 
         result = run_and_collect(
             csv_path, warm_start=200, max_steps=RUN_LENGTHS[n_label],
-            opts=DEFAULT_OPTS, stride=STRIDE,
+            opts=DASHBOARD_OPTS, stride=STRIDE,
             stream_label=labels[csv_path], on_tick=on_tick,
         )
         ph_progress.empty()
@@ -454,10 +427,6 @@ def render() -> None:
         _draw_events(result)
     _draw_export(result)
 
-    # Where the type column comes from, and the remaining placeholder (plan §4
-    # insight), are stated once here rather than repeated on every card.
-    st.caption(
-        "型態標籤是 Type-LDD 分類器的判定：sudden 突變 / gradual 漸變 / "
-        "incremental 緩慢累積（信心度尚未校準，暫不顯示）。"
-        "每張卡片的建議文字待實作。"
-    )
+    # The remaining placeholder (plan §4 insight), stated once here rather
+    # than repeated on every card.
+    st.caption("每張卡片的建議文字待實作。")

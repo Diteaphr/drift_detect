@@ -23,14 +23,13 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from core import drift_type, metrics
-from views.charts import pool_rings, type_pie
+from core import metrics
+from views.charts import pool_rings
 from core.run import (
-    DETECTOR_CHOICES,
+    DASHBOARD_OPTS,
     GT_TOLERANCE,
     HIST_POINTS,
     ROLL_WINDOW,
-    SIGNAL_CHOICES,
     RunResult,
     RunState,
     demo_streams,
@@ -97,67 +96,25 @@ HELP_MAX_STEPS = """
 **調大或設 0**：完整結果，但要等比較久。
 """
 
-HELP_SIGNAL_MODE = """
-偵測漂移的整體策略，決定「怎麼判斷資料變了」。
-
-- **detector**：最單純，用一組內建偵測器看錯誤率。想快速上手選這個。
-- **dual_adwin / dual_seed / dual_seqdrift2**：兩階段把關，先發預警、
-  再確認漂移，用的是三種不同的統計方法。誤報通常比較少。
-- **uq_warning**：先用模型的「不確定感」提早示警，再用錯誤率確認。
-  通常反應最快，但也最容易緊張。
-
-選了不同模式，下面的 signal / detector 欄位才會實際生效。
-"""
-
-HELP_WARNING_SIGNAL = """
-用哪個數值來發「預警」（可能要變了，先準備）。
-
-- **error**：看模型答錯的比例，最直觀也最穩。
-- **uq_*** 開頭：看模型自己有多猶豫（不同的猶豫算法）。
-  模型往往在真正答錯之前就先開始猶豫，所以能更早示警，
-  代價是有時候只是虛驚一場。
-"""
-
-HELP_DRIFT_SIGNAL = """
-用哪個數值來「確認」漂移真的發生、該換模型了。
-
-選項意義同 warning_signal。這是最後拍板的依據，
-建議留 **error**：確認階段求穩，用實際答錯率最不會誤判。
-"""
-
-HELP_WARNING_DETECTOR = """
-預警階段使用的統計方法（留空 `None` 表示交給 signal_mode 預設決定）。
-
-三種方法都在問「最近的表現是不是和之前明顯不同」，只是算法不同：
-**adwin** 反應快、最常用；**seed** 較節省記憶體；
-**seqdrift2** 對緩慢的變化較敏感。不確定就留空。
-"""
-
-HELP_DRIFT_DETECTOR = """
-確認階段使用的統計方法（留空 `None` 表示交給 signal_mode 預設決定）。
-
-選項意義同 warning_detector。與預警用不同方法可以互相把關，
-減少兩者同時看走眼的機會。
-"""
-
 HELP_DELTA = """
-確認漂移的敏感度（給 drift_detector 用）。
+確認漂移的敏感度（給確認偵測器用）。
 
 **調大**（如 0.1）：比較神經質，漂移抓得早，但假警報變多，
 模型會被頻繁換掉。
 **調小**（如 0.01）：比較保守，只有很確定才認定漂移，
 假警報少但反應慢。
 
-預設 0.01。多類別 RBF 串流上掃過 0.05 / 0.01 / 0.002 / 0.0002：
-0.01 比論文的 0.05 少 4 次誤報、準確率高 0.7 個百分點，16 個真漂移一樣抓到 15 個；
+預設 0.05，和論文以及 E10bFT 研究報告的設定相同。
+多類別 RBF 串流上掃過 0.05 / 0.01 / 0.002 / 0.0002（沒開 E10bFT）：
+0.01 比 0.05 少 4 次誤報、準確率高 0.7 個百分點，16 個真漂移一樣抓到 15 個；
 再收到 0.002 誤報雖降到 26 次，但會漏掉 3 個真漂移。
 """
 
 HELP_DELTA_W = """
-預警的敏感度（給 warning_detector 用）。
+預警的敏感度（給預警偵測器用）。
 
 意義同 detector_delta，但作用在「提早示警」這一關。
-通常設得比 detector_delta 大（預設 0.1 對 0.01），
+通常設得比 detector_delta 大（預設 0.1 對 0.05），
 意思是預警寧可寬鬆一點、早點注意，真正的把關留給確認階段。
 """
 
@@ -212,6 +169,26 @@ HELP_FADE_ENABLED = """
 且因為分數都沒在變，淘汰對象基本上等於隨機／先進先踢。
 """
 
+HELP_DETECTION = """
+漂移偵測固定用主方法 **E10bFT**（見 `docs/實驗脈絡總覽.md`），不提供切換。它在雙 ADWIN
+（兩階段：先預警、再確認，都讀模型的答錯率）上加了四個元件：
+
+- **凍結參照**：偵測器讀一個不再學習的模型副本的損失，模型自己的進步不會被當成漂移
+  （暖機 500 步）
+- **leader 守衛**：另一組只認「變差」的偵測器看 leader 的誤差，補上參照太舊而漏掉的漂移
+- **警告逾時**：警告開超過 1000 步沒確認就關掉，buffer 一併清空
+- **守衛凍結尺度**：只作用於迴歸
+
+研究報告的數字是在 `detector_delta=0.05`、warning 區間不訓練下得到的。
+"""
+
+HELP_LEARN_DURING_WARNING = """
+預警開著的期間，leader（和 shadow）要不要繼續學習。
+
+**開啟**（預設）：照常學習，預警拖很久也不會掉準確率。
+**關閉**：預警期間凍結 leader，重現加入這個開關之前的行為，也是 E10bFT 研究報告的設定。
+"""
+
 HELP_MODEL_TYPE = """
 底層預測模型。
 
@@ -246,10 +223,9 @@ HELP_PANEL_SIGNAL = f"""
 這張圖把系統每一步監看的數值畫成隨時間變化的曲線。由後往前疊三層：
 
 **彩色曲線（會上下起伏）** — 主角，是實際被監看的訊號值。
-- 🟢 **warning signal**（淺綠線）：左欄 `warning_signal` 選的訊號，
-  負責「提早示警」。線越高代表錯誤率或不確定感越高。
-- 🟢 **drift signal**（深綠線）：`drift_signal` 選的訊號，負責「確認漂移」。
-- 兩者若選同一個訊號，只會有一條綠線，圖例直接標該訊號的名字（如 `error`）。
+- 🟢 **warning signal**（淺綠線）：預警偵測器讀的值，負責「提早示警」。線越高代表錯誤率越高。
+- 🟢 **drift signal**（深綠線）：確認偵測器讀的值，負責「確認漂移」。
+- E10bFT 的兩個偵測器讀同一個值（凍結參照的答錯率），所以只會有一條綠線，圖例標 `error`。
 
 **灰色背景（不會動）** — 對照用的標準答案（左側「① 圖疊 ground truth」可關）。
 - 灰帶：ground truth 漂移 ± `gt_tolerance`（左側可調，預設 {GT_TOLERANCE}），判定為 TP 的容許窗。
@@ -308,9 +284,6 @@ HELP_PANEL_EVENTS = """
   不是確認時間點，是為了跟批次腳本計分口徑一致。
   ① 圖上的紅線畫的是確認點，會比這個數字晚幾十筆。
 - **source**：哪個偵測器 / 訊號模式觸發了這次確認。
-- **型態 badge**：ECPF 確認漂移時由 Type-LDD 分類器（`src/type_ldd`）在
-  誤差序列上判定的 sudden / gradual / incremental，同一個值也在細節 JSON 的
-  `type_ldd_prediction`（`core/drift_type.py`）。
 - 點開展開項可看完整細節 JSON，
   包含 buffer 筆數、各模型在 buffer 上的準確率、最終勝出者等
   （即 ② 面板算出來的那些數字）。
@@ -691,12 +664,7 @@ def draw_events(ph, events: List[Dict[str, Any]]) -> None:
             st.info("尚無漂移事件")
             return
         for e in reversed(events[-10:]):
-            # `drift_type` is Type-LDD's label; render it as the same badge
-            # the operator view uses.
-            p = drift_type.predict(e)
-            label = (f"t={e['timestamp']:,} · {e['source']} · "
-                     f":{p.color}-badge[{p.text}]")
-            with st.expander(label):
+            with st.expander(f"t={e['timestamp']:,} · {e['source']}"):
                 st.json(e["details"])
 
 
@@ -793,24 +761,6 @@ def draw_report(events: List[Dict[str, Any]], gt_times: List[int],
             and e["details"].get("acc_new_on_warning") is not None
             and e["details"]["acc_best_on_warning"] >= e["details"]["acc_new_on_warning"])
     ]
-
-    # Type distribution first: what the classifier said, and -- the part an
-    # engineer wants next to it -- how many of each type were real drifts.
-    counts = metrics.type_counts(events)
-    left, right = st.columns([1, 1])
-    with left:
-        st.caption("型態分布 · Type-LDD")
-        st.altair_chart(type_pie(counts), width="stretch")
-    with right:
-        st.caption("各型態的 TP / FP")
-        by_type = {}
-        for e in events:
-            label = drift_type.predict(e).text
-            row = by_type.setdefault(label, {"TP": 0, "FP": 0})
-            row["TP" if is_tp(e) else "FP"] += 1
-        rows = [{"型態": k, "次數": counts.get(k, 0), "TP": v["TP"], "FP": v["FP"]}
-                for k, v in by_type.items()]
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
     cols = st.columns(4)
     cols[0].metric("TP · 真漂移", n_tp)
@@ -993,21 +943,11 @@ def _sidebar() -> Optional[Dict[str, Any]]:
         gt_tolerance = st.number_input("gt_tolerance（容許窗 ±）", 0, 10_000,
                                        GT_TOLERANCE, step=100, help=HELP_GT_TOLERANCE)
         st.divider()
-        signal_mode = st.selectbox(
-            "signal_mode",
-            ["detector", "dual_adwin", "dual_seqdrift2", "dual_seed", "uq_warning"],
-            help=HELP_SIGNAL_MODE,
-        )
-        warning_signal = st.selectbox("warning_signal", SIGNAL_CHOICES,
-                                      help=HELP_WARNING_SIGNAL)
-        drift_signal = st.selectbox("drift_signal", SIGNAL_CHOICES,
-                                    help=HELP_DRIFT_SIGNAL)
-        warning_detector = st.selectbox("warning_detector", [None] + DETECTOR_CHOICES,
-                                        help=HELP_WARNING_DETECTOR)
-        drift_detector = st.selectbox("drift_detector", [None] + DETECTOR_CHOICES,
-                                      help=HELP_DRIFT_DETECTOR)
+        st.caption("漂移偵測：E10bFT（固定）", help=HELP_DETECTION)
+        learn_during_warning = st.checkbox("ecpf_learn_during_warning", value=True,
+                                           help=HELP_LEARN_DURING_WARNING)
         st.divider()
-        detector_delta = st.number_input("detector_delta", 0.0, 1.0, 0.01, step=0.01,
+        detector_delta = st.number_input("detector_delta", 0.0, 1.0, 0.05, step=0.01,
                                          format="%.3f", help=HELP_DELTA)
         detector_delta_w = st.number_input("detector_delta_w", 0.0, 1.0, 0.1, step=0.01,
                                            format="%.3f", help=HELP_DELTA_W)
@@ -1036,15 +976,15 @@ def _sidebar() -> Optional[Dict[str, Any]]:
         gt_tolerance=int(gt_tolerance),
         start=bool(start),
         opts=dict(
-            signal_mode=signal_mode, warning_signal=warning_signal,
-            drift_signal=drift_signal, warning_detector=warning_detector,
-            drift_detector=drift_detector, detector_delta=detector_delta,
+            DASHBOARD_OPTS,
+            detector_delta=detector_delta,
             detector_delta_w=detector_delta_w,
             detector_min_instances=detector_min_instances,
             max_pool_size=max_pool_size,
             similarity_margin=similarity_margin,
             fade_points=fade_points, fade_enabled=fade_enabled,
             model_type=model_type,
+            learn_during_warning=bool(learn_during_warning),
         ),
     )
 
@@ -1065,8 +1005,6 @@ def render() -> None:
 
     result: Optional[RunResult] = st.session_state.get("run_result")
     if not cfg["start"] and result is None:
-        st.info("在左側設定參數後按「開始監控」。跑完為止，中途無法暫停"
-                "（見 docs/ECPF_MONITOR_PLAN.md §4.2）。")
         return
 
     # Built only once there is something to put in it -- an empty run would

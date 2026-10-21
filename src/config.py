@@ -276,6 +276,12 @@ class PipelineConfig:
     # reproduce runs made before this flag existed.
     ecpf_learn_during_warning: bool = True
 
+    # Run the Type-LDD drift-type classifier at every ECPF confirmation. It is
+    # an annotation only (ECPF's pool logic never reads it); off skips the
+    # classifier and its error history, and events carry DriftType.NONE with
+    # no `type_ldd_prediction` in their details. Default-on runs are unchanged.
+    type_ldd_enabled: bool = True
+
     # Error history the Type-LDD drift-type classifier reads at confirmation.
     #
     # It used to read StreamBuffer, which (a) is cleared at every ECPF

@@ -95,6 +95,8 @@ class ConceptDriftPipeline:
         self.buffer = StreamBuffer(max_len=3000)
         # 0/1 error history for the drift-type classifier; never cleared.
         _hl = int(getattr(self.config, "type_ldd_history_len", 0) or 0)
+        if not self.config.type_ldd_enabled:
+            _hl = 0  # nothing reads the history
         self._type_err_hist: Optional[deque] = deque(maxlen=_hl) if _hl > 0 else None
 
         # 準備多重代理訊號 (Multi-Indicators) 給支援的 Meta-detectors
@@ -1253,8 +1255,11 @@ class ConceptDriftPipeline:
         # Sidecar Type-LDD label (does NOT change ECPF model-pool logic above).
         # Input: per-instance errors already collected in StreamBuffer during the
         # current stream step() flow → 50-d relative gaps → FAN ProtoNet.
-        type_ldd = self._classify_type_ldd_at_confirmation()
-        merged_details["type_ldd_prediction"] = type_ldd.value
+        if self.config.type_ldd_enabled:
+            type_ldd = self._classify_type_ldd_at_confirmation()
+            merged_details["type_ldd_prediction"] = type_ldd.value
+        else:
+            type_ldd = DriftType.NONE
 
         self.tracer.on_event(
             warning_t=drift_ts,

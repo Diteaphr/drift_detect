@@ -69,15 +69,15 @@ ROLL_WINDOW = 500
 # (`run_ecpf_uq_experiment._detection_delay`).
 GT_TOLERANCE = 1500
 
-# What the operator view runs with: it exposes no parameters at all (plan §1),
-# so it needs one sane, fixed configuration.
+# The plain base configuration: dual ADWIN on the error signal, nothing else.
+# The dashboard runs DASHBOARD_OPTS below, which adds E10bFT on top.
 DEFAULT_OPTS: Dict[str, Any] = dict(
     signal_mode="detector",
     warning_signal="error",
     drift_signal="error",
     warning_detector=None,
     drift_detector=None,
-    detector_delta=0.01,
+    detector_delta=0.05,
     detector_delta_w=0.1,
     detector_min_instances=30,
     max_pool_size=10,
@@ -85,6 +85,25 @@ DEFAULT_OPTS: Dict[str, Any] = dict(
     fade_points=15,
     fade_enabled=True,
     model_type="ht",
+)
+
+# The E10bFT detection method (docs/實驗脈絡總覽.md, "怎麼開"), as
+# PipelineConfig overrides. It sits on the dual ADWIN reading the error
+# signal, which is what DEFAULT_OPTS' signal_mode="detector" resolves to.
+E10BFT_OVERRIDES: Dict[str, Any] = dict(
+    ecpf_reference_signal=True,
+    ecpf_reference_warmup=500,
+    ecpf_leader_guard=True,
+    ecpf_detector_warning_timeout=1000,
+    ecpf_guard_frozen_scale=500,
+)
+
+# What both dashboard views run: E10bFT is the settled detection method, so it
+# is not a choice there, and drifts are no longer typed, so Type-LDD is off.
+# DEFAULT_OPTS itself stays plain because batch scripts
+# (scripts/validate_learn_during_warning.py) build their arms on top of it.
+DASHBOARD_OPTS: Dict[str, Any] = dict(
+    DEFAULT_OPTS, config_overrides=dict(E10BFT_OVERRIDES, type_ldd_enabled=False),
 )
 
 
