@@ -1,0 +1,689 @@
+<meta charset="utf-8">
+<title>Warning 2×2 實驗瀏覽</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap">
+<style>
+/* Layout: one working column (max 1080px). Summary first, then the stream list, then one stream in detail, then detection patterns. */
+:root {
+  --bg: #f2f4f5; --surface: #ffffff; --sunk: #e9edef; --ink: #18212b; --muted: #5b6672; --line: #d5dce1;
+  --accent: #1d6a86;
+  --gt: #d39b2a; --win: #d39b2a;
+  --hit: #2e8a57; --inwin: #8fa59c; --orphan: #c0443a; --nogt: #9aa3ad;
+  --c-e10: #2a78d6; --c-learn: #eb6834;
+  --a-freeze_base: #a3abb5; --a-learn_base: #56616e; --a-freeze_e10bft: #79b4cc; --a-learn_e10bft: #1d6a86;
+  --sans: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --r: 8px;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12171c; --surface: #1a2128; --sunk: #222b33; --ink: #e4e9ed; --muted: #97a3ae; --line: #2e3842;
+  --accent: #5fb3d1; --gt: #e0b04f; --win: #e0b04f;
+  --hit: #52b67d; --inwin: #6f857c; --orphan: #e46f63; --nogt: #6f7a85;
+  --c-e10: #3987e5; --c-learn: #d95926;
+  --a-freeze_base: #6d7782; --a-learn_base: #b3bdc8; --a-freeze_e10bft: #3f7d95; --a-learn_e10bft: #6cc3e2;
+  color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12171c; --surface: #1a2128; --sunk: #222b33; --ink: #e4e9ed; --muted: #97a3ae; --line: #2e3842;
+  --accent: #5fb3d1; --gt: #e0b04f; --win: #e0b04f;
+  --hit: #52b67d; --inwin: #6f857c; --orphan: #e46f63; --nogt: #6f7a85;
+  --c-e10: #3987e5; --c-learn: #d95926;
+  --a-freeze_base: #6d7782; --a-learn_base: #b3bdc8; --a-freeze_e10bft: #3f7d95; --a-learn_e10bft: #6cc3e2;
+  color-scheme: dark }
+
+body { background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 14.5px; line-height: 1.65; }
+.wrap { max-width: 1080px; margin: 0 auto; padding-inline: 20px; padding-block: 32px 64px; display: grid; gap: 40px; }
+h1 { font-size: 26px; line-height: 1.3; margin: 0; font-weight: 700; text-wrap: balance; }
+h2 { font-size: 19px; margin: 0; font-weight: 700; text-wrap: balance; }
+h3 { font-size: 14.5px; margin: 0; font-weight: 700; }
+p { margin: 0; max-width: 72ch; }
+.muted { color: var(--muted); }
+.mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.num { text-align: right; white-space: nowrap; }
+section { display: grid; gap: 14px; min-width: 0; }
+.sec-head { display: grid; gap: 4px; }
+.eyebrow { font-family: var(--mono); font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+header { display: grid; gap: 12px; }
+
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; display: grid; gap: 12px; min-width: 0; }
+.scroll { overflow-x: auto; min-width: 0; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+th { font-weight: 500; color: var(--muted); font-size: 12px; white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+.grp { display: inline-block; font-size: 11.5px; padding: 0 6px; border-radius: 4px; background: var(--sunk); color: var(--muted); white-space: nowrap; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--surface); }
+.seg button { font: inherit; font-size: 12.5px; padding: 4px 10px; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+select, input[type="number"] { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); max-width: 100%; }
+input[type="number"] { width: 92px; font-family: var(--mono); }
+label.ctl { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--muted); min-width: 0; }
+.btn { font: inherit; font-size: 12.5px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.btn:hover { background: var(--sunk); }
+.gtchips { display: flex; flex-wrap: wrap; gap: 6px; }
+.gtchips button { font-family: var(--mono); font-size: 11.5px; padding: 1px 7px; border: 1px solid color-mix(in srgb, var(--gt) 60%, var(--line)); background: color-mix(in srgb, var(--gt) 12%, var(--surface)); color: var(--ink); border-radius: 4px; cursor: pointer; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 12px; height: 12px; border-radius: 2px; display: inline-block; }
+.sw.dot { border-radius: 50%; }
+.sw.line { height: 3px; border-radius: 1px; }
+svg text { font-family: var(--mono); }
+.info { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 4px 18px; font-size: 13px; }
+.info div { display: grid; min-width: 0; }
+.info dt { color: var(--muted); font-size: 11.5px; }
+.info dd { margin: 0; overflow-wrap: anywhere; }
+.note { font-size: 12.5px; color: var(--muted); }
+.figgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.figpanel.wide { grid-column: 1 / -1; }
+@media (max-width: 900px) { .figgrid { grid-template-columns: minmax(0, 1fr); } }
+
+.figpanel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; display: grid; gap: 4px; align-content: start; min-width: 0; }
+.grid2x2 th { color: var(--ink); font-weight: 700; font-size: 13px; }
+.grid2x2 td { padding: 10px 12px; }
+.card table td:first-child { color: var(--muted); white-space: nowrap; vertical-align: top; }
+.groups { display: grid; gap: 8px; }
+.groups details { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); min-width: 0; }
+.groups summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 12px 16px; cursor: pointer; list-style: none; }
+.groups summary::-webkit-details-marker { display: none; }
+.groups summary::before { content: "▸"; color: var(--muted); width: 10px; }
+.groups details[open] summary::before { content: "▾"; }
+.groups details[open] summary { border-bottom: 1px solid var(--line); }
+.groups summary:hover { background: var(--sunk); }
+.groups .sum-n { color: var(--muted); font-size: 13px; }
+.groups .sum-h { font-size: 13px; }
+.groups .sum-note { color: var(--muted); font-size: 11.5px; margin-left: auto; }
+.groups details .scroll { padding: 4px 12px 10px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 14px; display: grid; gap: 8px; min-width: 0; }
+.bar-row { display: grid; grid-template-columns: 124px 1fr; gap: 8px; align-items: center; font-size: 12px; }
+.bar-row .lab { color: var(--muted); font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
+.stack { display: flex; height: 16px; border-radius: 3px; overflow: hidden; background: var(--sunk); }
+.stack i { display: block; height: 100%; }
+.armkey { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12px; }
+[hidden] { display: none !important; }
+@media (max-width: 560px) { h1 { font-size: 22px; } .cards { grid-template-columns: 1fr; } .bar-row { grid-template-columns: 1fr; gap: 2px; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">ECPF · warning 期間繼續訓練 × E10bFT</div>
+    <h1>Warning 2×2 實驗瀏覽</h1>
+    <p class="muted" id="lede"></p>
+    <div class="controls"><span class="note">資料範圍</span><div class="seg" id="scopeSeg"></div><span class="note" id="scopeNote"></span></div>
+  </header>
+
+  <section id="sec-design">
+    <div class="sec-head">
+      <h2>實驗設計</h2>
+      <p class="muted">同一條資料流跑四次，每次只換兩個開關的組合，其他設定完全相同。比較時都是拿同一條串流、同一個模型的兩次結果相減，所以串流本身的難易度會互相抵消。</p>
+    </div>
+    <div class="cards">
+      <div class="card">
+        <h3>開關一：warning 期間主模型要不要繼續訓練（你的調整）</h3>
+        <p>偵測器發出 warning 後，ECPF 會先把接下來的資料存進 buffer，等確認 drift 時拿來挑選或訓練新模型。</p>
+        <p><b>凍結</b>：論文原本的做法。warning 期間主模型停止學習，只收集 buffer。<br><b>繼續訓練</b>：warning 期間主模型照常用新資料學習，buffer 照樣收集。</p>
+      </div>
+      <div class="card">
+        <h3>開關二：用哪一種偵測器（PAN 的調整）</h3>
+        <p><b>base</b>：原本的做法。兩個 ADWIN 直接看主模型的錯誤率，一個負責發 warning，一個負責確認 drift。問題是模型自己學得更好、錯誤率下降時，也會被當成變化而誤報。</p>
+        <p><b>E10bFT</b>：另外存一份不再學習的模型副本，偵測器改看這份副本的錯誤率，模型進步就不會造成誤報；再加一組「只在變差時觸發」的偵測器看主模型，補抓副本太舊而漏掉的漂移。</p>
+      </div>
+    </div>
+    <div class="panel scroll">
+      <table class="grid2x2">
+        <thead><tr><th></th><th>偵測器：base</th><th>偵測器：E10bFT</th></tr></thead>
+        <tbody>
+          <tr><th>warning 期間凍結</th><td><span class="armkey"><i class="sw" style="background:var(--a-freeze_base)"></i>凍結 + base</span><br><span class="note">原本的 ECPF，作為對照組</span></td><td><span class="armkey"><i class="sw" style="background:var(--a-freeze_e10bft)"></i>凍結 + E10bFT</span><br><span class="note">只換偵測器，即 PAN 驗證過的設定</span></td></tr>
+          <tr><th>warning 期間繼續訓練</th><td><span class="armkey"><i class="sw" style="background:var(--a-learn_base)"></i>繼續訓練 + base</span><br><span class="note">只開你的調整</span></td><td><span class="armkey"><i class="sw" style="background:var(--a-learn_e10bft)"></i>繼續訓練 + E10bFT</span><br><span class="note">兩個調整都開</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h3>圖 A 的四列</h3>
+      <table>
+        <thead><tr><th>圖 A 的列</th><th>warning 期間</th><th>偵測器</th><th>代表什麼</th></tr></thead>
+        <tbody>
+          <tr><td>凍結 + base</td><td>凍結</td><td>base</td><td>原本的 ECPF，當作對照組，所以固定是 0</td></tr>
+          <tr><td>繼續訓練 + base</td><td>繼續訓練</td><td>base</td><td>只開你的調整</td></tr>
+          <tr><td>凍結 + E10bFT</td><td>凍結</td><td>E10bFT</td><td>只開 PAN 的調整</td></tr>
+          <tr><td>繼續訓練 + E10bFT</td><td>繼續訓練</td><td>E10bFT</td><td>兩個調整都開</td></tr>
+        </tbody>
+      </table>
+      <p class="note">每一列都跟對照組（凍結 + base）在同一條串流、同一個模型上比，數值是平均滾動準確率高了多少百分點。直接比四組的平均準確率也可以，但不同串流的難度差很多（0.6 到 0.98），同一條串流上相比才看得出零點幾 pp 的差距。線段是 95% 信賴區間；線段跨過 0 就表示看不出差別。</p>
+    </div>
+    <div class="cards">
+      <div class="card">
+        <h3>跑了哪些資料</h3>
+        <div class="scroll"><table id="dataSummary"></table></div>
+        <p class="note">全部來自 dataset_0921。</p>
+      </div>
+      <div class="card">
+        <h3>固定的參數</h3>
+        <table>
+          <tbody>
+            <tr><td>模型</td><td>ht：Hoeffding tree<br>hf_all：Hoeffding forest，5 棵樹，每棵看全部特徵</td></tr>
+            <tr><td>偵測器靈敏度</td><td>確認 drift 的 ADWIN δ = 0.05；發 warning 的 ADWIN δ = 0.1；至少 30 筆才開始判斷</td></tr>
+            <tr><td>warning 逾時</td><td>warning 開超過 1000 步還沒確認就關掉，buffer 丟掉</td></tr>
+            <tr><td>E10bFT 參照副本</td><td>暖機 500 步後凍結第一份副本，每次確認 drift 後更新</td></tr>
+            <tr><td>模型池</td><td>最多 10 個模型；相似度門檻 0.95；fade 15</td></tr>
+            <tr><td>暖機</td><td>前 200 筆用來暖機；起點落在這段的漂移不計分</td></tr>
+            <tr><td>準確率</td><td>滾動準確率，最近 500 筆的正確率</td></tr>
+            <tr><td>偵測計分</td><td>warning 開始落在「漂移區間 + 3000 步」內算命中，其他算誤報</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="sec-figure">
+    <div class="sec-head">
+      <h2>結論</h2>
+      <p class="muted" data-scope="final">最終實驗集（INSECTS 5 條 + 多類別合成資料 40 條）上，E10bFT 明顯提升準確率（整條串流 +1.1 pp）。warning 期間繼續訓練在 base 偵測器下有顯著提升（+0.55 pp），疊在 E10bFT 上再多 +0.24 pp，但這部分不顯著（95% CI −0.07 到 +0.54）；只看 warning 期間時，繼續訓練也沒有顯著差異。E10bFT 讓多類別合成資料的誤報少約 6 成、INSECTS 少約 3 成。</p>
+      <p class="muted" data-scope="all">在目前的設定下（1000 步逾時、δ = 0.05），E10bFT 穩定提升準確率（整條串流約 +0.2 pp，合成資料約 +0.65 pp）。warning 期間繼續訓練在 base 偵測器下有小幅但顯著的提升（約 +0.08 pp，合成資料約 +0.3 pp，主要來自 incremental），但跟 E10bFT 疊加後就看不出額外效果；只看 warning 期間時也沒有顯著差異。E10bFT 主要的效果在誤報：有標準答案的資料上，每次執行的誤報少了約 3 到 6 成。</p>
+    </div>
+    <div class="figgrid">
+      <div class="figpanel">
+        <h3 data-scope="all">A　整條串流：E10bFT 提升最多，繼續訓練只有小幅幫助</h3>
+        <h3 data-scope="final">A　整條串流：E10bFT 提升最多，繼續訓練在 base 下也有幫助</h3>
+        <p class="note">每點 = 與凍結 + base（原本的 ECPF）在同一串流上相比的準確率差平均，線 = 95% CI；<span id="figN"></span> 組配對。右側是各組的平均滾動準確率。</p>
+        <svg id="figA" role="img" aria-label="四種組合相對於凍結加 base 的準確率差" viewBox="0 0 560 300" width="100%"></svg>
+      </div>
+      <div class="figpanel">
+        <h3>A-2　整條串流：每組配對的分布</h3>
+        <p class="note">同圖 A，但把每一組配對（同一條串流、同一個模型）都畫成一個淡色小點，大點和粗線是平均與 95% CI。右側是平均差，以及變好 / 變差的配對數。橫軸刻度跟圖 A 不同。</p>
+        <svg id="figAd" role="img" aria-label="整條串流每組配對的準確率差分布" viewBox="0 0 560 300" width="100%"></svg>
+      </div>
+      <div class="figpanel">
+        <h3>B　只看 warning 期間：E10bFT 的優勢更大，繼續訓練仍沒差</h3>
+        <p class="note">比較方式跟圖 A 相同，但只取「凍結 + base」（原本的 ECPF）warning 期間的時間點，四組都在這些時間點上相比。滾動準確率每 500 步記一點、每點是最近 500 筆，所以也涵蓋 warning 結束後最多 500 步。右側是各組在這些時間點的平均滾動準確率。</p>
+        <svg id="figW" role="img" aria-label="warning 期間四種組合相對於凍結加 base 的準確率差" viewBox="0 0 560 300" width="100%"></svg>
+        <p class="note" id="figWNote"></p>
+      </div>
+      <div class="figpanel">
+        <h3>B-2　只看 warning 期間：每組配對的分布</h3>
+        <p class="note">同圖 B，每一組配對一個淡色小點，大點和粗線是平均與 95% CI。右側是平均差，以及變好 / 變差的配對數。橫軸刻度跟圖 B 不同。</p>
+        <svg id="figWd" role="img" aria-label="warning 期間每組配對的準確率差分布" viewBox="0 0 560 300" width="100%"></svg>
+      </div>
+      <div class="figpanel wide">
+        <h3 data-scope="all">C　誤報：開 E10bFT 後少約 3 到 6 成，繼續訓練不影響</h3>
+        <h3 data-scope="final">C　誤報：開 E10bFT 後少約 3 到 6 成，繼續訓練不影響</h3>
+        <p class="note">每一列以「凍結 + base」的誤報為 100 換算，橫條末端是每次執行平均的實際誤報數。只算有標準答案的資料；real 沒有標準答案，分不出誤報，不列入。</p>
+        <div class="legend" id="figCLegend"></div>
+        <svg id="figC" role="img" aria-label="四種組合在各資料組的誤報" viewBox="0 0 1000 400" width="100%"></svg>
+      </div>
+    </div>
+  </section>
+
+  <section id="sec-summary">
+    <div class="sec-head">
+      <h2>各組總計</h2>
+      <p class="muted">四組在同一批串流上的合計，每個資料集一區，點標題展開。命中與誤報依 warning 開啟時刻判定，計分窗 = 漂移區間 + 3000 步；real 沒有標準答案，只列警報數。</p>
+    </div>
+    <div class="controls"><span class="note">learner</span><div class="seg" id="sumLearner"></div></div>
+    <div class="groups" id="sumGroups"></div>
+  </section>
+
+  <section id="sec-stream">
+    <div class="sec-head">
+      <h2>單條串流的漂移與偵測</h2>
+      <p class="muted">上方是四組的滾動準確率，下方每列是一組的 warning 期間與每次偵測。圓點在 warning 開啟的位置，橫線延伸到確認的位置。</p>
+    </div>
+    <div class="panel">
+      <div class="controls">
+        <label class="ctl" for="selStream">串流 <select id="selStream"></select></label>
+        <label class="ctl" for="selLearner">learner <select id="selLearner"></select></label>
+      </div>
+      <dl class="info" id="streamInfo"></dl>
+      <div class="controls">
+        <label class="ctl" for="zoomFrom">範圍 <input type="number" id="zoomFrom" step="500" min="0"></label>
+        <label class="ctl" for="zoomTo">到 <input type="number" id="zoomTo" step="500" min="0"></label>
+        <button class="btn" id="zoomAll" type="button">整條</button>
+        <span class="note" id="gtLabel">放大到漂移：</span><div class="gtchips" id="gtChips"></div>
+      </div>
+      <div class="scroll"><svg id="streamChart" role="img" aria-label="滾動準確率與偵測時間軸" viewBox="0 0 1000 420" width="100%"></svg></div>
+      <div class="legend" id="streamLegend"></div>
+      <div class="scroll"><table id="streamTable"></table></div>
+    </div>
+  </section>
+
+  <section id="sec-patterns">
+    <div class="sec-head">
+      <h2>偵測樣態</h2>
+      <p class="muted">每組偵測事件的組成：命中、窗內重複（同一個漂移在計分窗內被報第二次以上，不算誤報）、誤報（落在所有計分窗外）。計分窗已含漂移後 3000 步，所以報告裡的「餘波誤報」在這裡一定是 0，併入誤報。</p>
+    </div>
+    <div class="controls"><span class="note">learner</span><div class="seg" id="patLearner"></div></div>
+    <div class="legend" id="patLegend"></div>
+    <div class="cards" id="patCards"></div>
+    <div class="sec-head"><h3>依漂移類型：每個漂移的命中率與每次執行的誤報</h3>
+      <p class="note">格內是「命中 / 計分漂移數 · 每次執行平均誤報」。</p></div>
+    <div class="panel scroll"><table id="typeTable"></table></div>
+  </section>
+
+  <p class="note" id="foot"></p>
+</div>
+
+<script type="application/json" id="data">/*__DATA__*/null</script>
+<script>
+(() => {
+  const D = JSON.parse(document.getElementById('data').textContent);
+  const ARMS = ['freeze_base', 'learn_base', 'freeze_e10bft', 'learn_e10bft'];
+  const ARM_LABEL = { freeze_base: '凍結 + base', learn_base: '繼續訓練 + base', freeze_e10bft: '凍結 + E10bFT', learn_e10bft: '繼續訓練 + E10bFT' };
+  const GROUPS = ['synthetic', 'injected', 'insects', 'real'];
+  const GROUP_LABEL = { synthetic: 'synthetic', injected: 'injected', insects: 'INSECTS', real: 'real' };
+  const LBL = { hit: '命中', echo_inwin: '窗內重複', fp: '誤報' };
+  const LCOL = { hit: 'var(--hit)', echo_inwin: 'var(--inwin)', fp: 'var(--orphan)' };
+  const lab3 = l => l === 'echo' || l === 'orphan' ? 'fp' : l;
+  const S = D.settings;
+  const streams = D.streams;
+  const byStream = Object.fromEntries(streams.map(s => [s.id, s]));
+  const runKey = (s, l, a) => s + '|' + l + '|' + a;
+  const runs = {}; D.runs.forEach(r => { runs[runKey(r.stream, r.learner, r.arm)] = r; });
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const f0 = v => v == null ? '–' : Math.round(v).toLocaleString('en-US');
+  const f1 = v => v == null ? '–' : v.toFixed(1);
+  const f4 = v => v == null ? '–' : v.toFixed(4);
+  const pct = v => v == null ? '–' : (v * 100).toFixed(1) + '%';
+  const kfmt = v => v >= 1000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'k' : String(v);
+  const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+  // ---------- data scope (全部 / 最終實驗集) ----------
+  const SCOPES = D.scopes || [{ id: 'all', label: '全部', streams: streams.map(s => s.id) }];
+  let scope = store.get('w2x2.scope'); if (!SCOPES.some(x => x.id === scope)) scope = SCOPES[0].id;
+  let scopeSet = new Set();
+  const inScope = id => scopeSet.has(id);
+  const scoped = () => streams.filter(s => inScope(s.id));
+  const learnersAll = [...new Set(D.runs.map(r => r.learner))].sort((a, b) => ['ht', 'hf_all'].indexOf(a) - ['ht', 'hf_all'].indexOf(b));
+
+  // ---------- header ----------
+  const renderLede = () => {
+    const ss = scoped(), nRuns = D.runs.filter(r => inScope(r.stream)).length;
+    document.getElementById('lede').textContent =
+    `${ss.length} 條串流、${nRuns} 次執行。四組 = warning 期間凍結或繼續訓練 × 原本的雙 ADWIN（base）或 E10bFT；四組都開 ${S.warning_timeout} 步 warning 逾時。`;
+  };
+
+  function seg(el, options, value, onChange) {
+    el.innerHTML = options.map(([v, t]) => `<button type="button" data-v="${esc(v)}" aria-pressed="${v === value}">${esc(t)}</button>`).join('');
+    el.onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      el.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+      onChange(b.dataset.v);
+    };
+  }
+  const learnerOpts = [['all', '全部'], ...learnersAll.map(l => [l, l])];
+  const pick = (learner) => D.runs.filter(r => inScope(r.stream) && (learner === 'all' || r.learner === learner));
+
+  // ---------- conclusion figure ----------
+  function drawFigure() {
+    const F = D.figure && (D.figure[scope] || D.figure.left && D.figure); if (!F) return;
+    const sgn = v => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2);
+    document.getElementById('figN').textContent = F.left[0].n;
+    // A and B: mean and 95% CI only, on one shared axis so their lengths compare
+    const allRows = [...F.left, ...(F.warn || [])];
+    const AX = { min: Math.min(-0.5, Math.floor(Math.min(...allRows.map(r => r.lo)) * 2) / 2),
+                 max: Math.max(1, Math.ceil(Math.max(...allRows.map(r => r.hi)) * 2) / 2) };
+    AX.ticks = []; const tstep = AX.max - AX.min > 2 ? 1 : 0.5;
+    for (let v = Math.ceil(AX.min / tstep) * tstep; v <= AX.max + 1e-9; v += tstep) AX.ticks.push(Math.round(v * 10) / 10);
+    function drawMeans(svgId, rows, axisLabel) {
+      const W = 560, x0 = 178, x1 = 372, vmin = AX.min, vmax = AX.max, y0 = 48, step = 56;
+      const sx = v => x0 + (v - vmin) / (vmax - vmin) * (x1 - x0), yEnd = y0 + step * (rows.length - 1) + 30;
+      let g = '';
+      AX.ticks.forEach(v => {
+        g += `<line x1="${sx(v)}" x2="${sx(v)}" y1="${y0 - 20}" y2="${yEnd}" stroke="var(--line)"/><text x="${sx(v)}" y="${yEnd + 19}" text-anchor="middle" font-size="13" fill="var(--muted)">${v === 0 ? '0' : (v > 0 ? '+' : '−') + Math.abs(v).toFixed(1)}</text>`;
+      });
+      g += `<line x1="${sx(0)}" x2="${sx(0)}" y1="${y0 - 20}" y2="${yEnd}" stroke="var(--muted)" stroke-dasharray="4 3"/>`;
+      g += `<text x="${x0 - 12}" y="${y0 - 28}" text-anchor="end" font-size="11.5" fill="var(--muted)" style="font-family:var(--sans)">warning 期間 + 偵測器</text><text x="${W - 4}" y="${y0 - 28}" text-anchor="end" font-size="11.5" fill="var(--muted)" style="font-family:var(--sans)">平均準確率</text>`;
+      rows.forEach((r, i) => {
+        const y = y0 + i * step, c = `var(--a-${r.arm})`, base = r.arm === 'freeze_base';
+        g += `<text x="${x0 - 12}" y="${y + 5}" text-anchor="end" font-size="14" fill="var(--ink)" style="font-family:var(--sans)"${base ? '' : ' font-weight="700"'}>${esc(r.label)}</text>`;
+        if (base) {
+          g += `<g><circle cx="${sx(0)}" cy="${y}" r="6.5" fill="${c}" stroke="var(--surface)" stroke-width="2"/><title>${esc(r.label)}：對照組</title></g><text x="${sx(0) + 12}" y="${y + 5}" font-size="12.5" fill="var(--muted)" style="font-family:var(--sans)">對照組（0）</text>`;
+        } else {
+          g += `<g><line x1="${sx(r.lo)}" x2="${sx(r.hi)}" y1="${y}" y2="${y}" stroke="${c}" stroke-width="3" stroke-linecap="round"/><circle cx="${sx(r.mean)}" cy="${y}" r="6.5" fill="${c}" stroke="var(--surface)" stroke-width="2"/><title>${esc(r.label)}：比凍結 + base ${sgn(r.mean)} pp，95% CI ${sgn(r.lo)} 到 ${sgn(r.hi)}</title></g>`;
+          g += `<text x="${sx(r.hi) + 8}" y="${y + 5}" font-size="12.5" fill="var(--muted)">${sgn(r.mean)}</text>`;
+        }
+        g += `<text x="${W - 4}" y="${y + 5}" text-anchor="end" font-size="13" fill="var(--ink)">${r.acc.toFixed(4)}</text>`;
+      });
+      g += `<text x="${(x0 + x1) / 2}" y="${yEnd + 42}" text-anchor="middle" font-size="13.5" fill="var(--muted)" style="font-family:var(--sans)">${axisLabel || '相對於凍結 + base 的準確率差（pp）'}</text>`;
+      const el = document.getElementById(svgId); el.setAttribute('viewBox', `0 0 ${W} ${yEnd + 52}`); el.innerHTML = g;
+    }
+    // A-2 and B-2: one dot per pair (stream x learner) behind the mean and its 95% CI
+    function drawDots(svgId, rows, axisLabel) {
+      const vals = rows.flatMap(r => (r.pts || []).map(p => p[0]).concat([r.lo, r.hi]));
+      const vmin = Math.floor(Math.min(-1, ...vals)), vmax = Math.ceil(Math.max(1, ...vals));
+      const tstep = vmax - vmin > 14 ? 4 : vmax - vmin > 5 ? 2 : 1;
+      const W = 560, x0 = 178, x1 = 452, y0 = 52, step = 66, jit = 15;
+      const sx = v => x0 + (v - vmin) / (vmax - vmin) * (x1 - x0), yEnd = y0 + step * (rows.length - 1) + 32;
+      const jy = k => (((k * 9301 + 49297) % 233280) / 233280 - 0.5) * 2 * jit;   // fixed jitter
+      let g = '';
+      for (let v = Math.ceil(vmin / tstep) * tstep; v <= vmax; v += tstep) {
+        g += `<line x1="${sx(v)}" x2="${sx(v)}" y1="${y0 - 26}" y2="${yEnd}" stroke="var(--line)"/><text x="${sx(v)}" y="${yEnd + 19}" text-anchor="middle" font-size="13" fill="var(--muted)">${v === 0 ? '0' : (v > 0 ? '+' : '−') + Math.abs(v)}</text>`;
+      }
+      g += `<line x1="${sx(0)}" x2="${sx(0)}" y1="${y0 - 26}" y2="${yEnd}" stroke="var(--muted)" stroke-dasharray="4 3"/>`;
+      g += `<text x="${x0 - 12}" y="${y0 - 34}" text-anchor="end" font-size="11.5" fill="var(--muted)" style="font-family:var(--sans)">warning 期間 + 偵測器</text><text x="${W - 4}" y="${y0 - 34}" text-anchor="end" font-size="11.5" fill="var(--muted)" style="font-family:var(--sans)">平均差 · 變好 / 變差</text>`;
+      rows.forEach((r, i) => {
+        const y = y0 + i * step, c = `var(--a-${r.arm})`, base = r.arm === 'freeze_base';
+        g += `<text x="${x0 - 12}" y="${y - 2}" text-anchor="end" style="font-family:var(--sans)"><tspan x="${x0 - 12}" font-size="14" fill="var(--ink)"${base ? '' : ' font-weight="700"'}>${esc(r.label)}</tspan><tspan x="${x0 - 12}" dy="17" font-size="11.5" fill="var(--muted)">平均準確率 ${r.acc.toFixed(4)}</tspan></text>`;
+        if (base) {
+          g += `<g><circle cx="${sx(0)}" cy="${y}" r="6.5" fill="${c}" stroke="var(--surface)" stroke-width="2"/><title>${esc(r.label)}：對照組</title></g><text x="${sx(0) + 12}" y="${y + 5}" font-size="12.5" fill="var(--muted)" style="font-family:var(--sans)">對照組（0）</text>`;
+          return;
+        }
+        (r.pts || []).forEach((p, k) => {
+          g += `<circle cx="${sx(p[0]).toFixed(1)}" cy="${(y + jy(k + i * 97)).toFixed(1)}" r="3.2" fill="${c}" fill-opacity="0.38"><title>${esc(p[1])}（${esc(p[2])}）：${sgn(p[0])} pp</title></circle>`;
+        });
+        g += `<g><line x1="${sx(r.lo)}" x2="${sx(r.hi)}" y1="${y}" y2="${y}" stroke="var(--surface)" stroke-width="8" stroke-linecap="round"/><line x1="${sx(r.lo)}" x2="${sx(r.hi)}" y1="${y}" y2="${y}" stroke="${c}" stroke-width="3.5" stroke-linecap="round"/><circle cx="${sx(r.mean)}" cy="${y}" r="7" fill="${c}" stroke="var(--surface)" stroke-width="2.5"/><title>${esc(r.label)}：平均比凍結 + base ${sgn(r.mean)} pp，95% CI ${sgn(r.lo)} 到 ${sgn(r.hi)}</title></g>`;
+        const up = (r.pts || []).filter(p => p[0] > 0.005).length, dn = (r.pts || []).filter(p => p[0] < -0.005).length;
+        g += `<text x="${W - 4}" y="${y - 2}" text-anchor="end" style="font-family:var(--sans)"><tspan x="${W - 4}" font-size="14" font-weight="700" fill="var(--ink)">${sgn(r.mean)}</tspan><tspan x="${W - 4}" dy="17" font-size="12" fill="var(--muted)">${up} / ${dn}</tspan></text>`;
+      });
+      g += `<text x="${(x0 + x1) / 2}" y="${yEnd + 42}" text-anchor="middle" font-size="13.5" fill="var(--muted)" style="font-family:var(--sans)">${axisLabel || '相對於凍結 + base 的準確率差（pp）'}</text>`;
+      const el = document.getElementById(svgId); el.setAttribute('viewBox', `0 0 ${W} ${yEnd + 52}`); el.innerHTML = g;
+    }
+    drawMeans('figA', F.left);
+    drawDots('figAd', F.left);
+    // B: the same four conditions, only at freeze + base's warning steps
+    if (F.warn && F.warn.length) {
+      drawMeans('figW', F.warn, '相對於凍結 + base 的準確率差（pp），只算 warning 期間');
+      drawDots('figWd', F.warn, '相對於凍結 + base 的準確率差（pp），只算 warning 期間');
+      const sk = F.warn[0].skipped;
+      document.getElementById('figWNote').textContent = `${F.warn[0].n} 組配對${sk ? `；${sk} 組因凍結 + base 的 warning 太短、附近沒有記錄點而不列入` : ''}。`;
+    }
+    // C: false alarms per run, indexed to freeze + base = 100
+    {
+      const rows = F.fp || []; if (!rows.length) return;
+      const order = ['freeze_base', 'learn_base', 'freeze_e10bft', 'learn_e10bft'];
+      const NAME = { freeze_base: '凍結 + base', learn_base: '繼續訓練 + base', freeze_e10bft: '凍結 + E10bFT', learn_e10bft: '繼續訓練 + E10bFT' };
+      document.getElementById('figCLegend').innerHTML = order.map(a => `<span><i class="sw" style="background:var(--a-${a})"></i>${NAME[a]}</span>`).join('');
+      const W = 1000, L = 190, R = 150, T = 24, barH = 10, gapB = 2, rowH = order.length * (barH + gapB) + 18;
+      const idx = r => order.map(a => r.freeze_base > 0 ? r[a] / r.freeze_base * 100 : 0);
+      const vmax = Math.max(140, Math.ceil(Math.max(...rows.flatMap(idx)) / 20) * 20);
+      const sx = v => L + v / vmax * (W - L - R);
+      const H = T + rows.length * rowH + 30;
+      let g = '';
+      for (let v = 0; v <= vmax; v += 20) {
+        g += `<line x1="${sx(v)}" x2="${sx(v)}" y1="${T - 6}" y2="${H - 30}" stroke="var(--line)"/><text x="${sx(v)}" y="${H - 12}" text-anchor="middle" font-size="12" fill="var(--muted)">${v}</text>`;
+      }
+      g += `<line x1="${sx(100)}" x2="${sx(100)}" y1="${T - 6}" y2="${H - 30}" stroke="var(--muted)" stroke-dasharray="4 3"/>`;
+      g += `<text x="${W - 4}" y="${T - 8}" text-anchor="end" font-size="12" fill="var(--muted)" style="font-family:var(--sans)">E10bFT 比 base 少（凍結）</text>`;
+      rows.forEach((r, i) => {
+        const y = T + i * rowH, ix = idx(r);
+        g += `<text x="${L - 14}" y="${y + rowH / 2 - 4}" text-anchor="end" font-size="14" font-weight="700" fill="var(--ink)" style="font-family:var(--sans)">${esc(r.label)}</text>`;
+        g += `<text x="${L - 14}" y="${y + rowH / 2 + 13}" text-anchor="end" font-size="12" fill="var(--muted)">${esc(r.learner)} · ${r.runs} 條</text>`;
+        order.forEach((a, k) => {
+          const by = y + 6 + k * (barH + gapB), w = Math.max(1, sx(ix[k]) - sx(0));
+          g += `<g><rect x="${sx(0)}" y="${by}" width="${w}" height="${barH}" rx="2" fill="var(--a-${a})"/><title>${esc(r.label)}（${r.learner}）${NAME[a]}：每次執行 ${r[a].toFixed(2)} 個誤報，相當於凍結 + base 的 ${ix[k].toFixed(0)}%</title></g>`;
+          g += `<text x="${sx(0) + w + 6}" y="${by + barH - 1}" font-size="11" fill="var(--muted)">${r[a].toFixed(1)}</text>`;
+        });
+        const cut = r.freeze_base > 0 ? (1 - r.freeze_e10bft / r.freeze_base) * 100 : 0;
+        g += `<text x="${W - 4}" y="${y + rowH / 2 + 4}" text-anchor="end" font-size="16" font-weight="700" fill="var(--a-learn_e10bft)">−${cut.toFixed(0)}%</text>`;
+        if (i < rows.length - 1) g += `<line x1="16" x2="${W - 4}" y1="${y + rowH - 4}" y2="${y + rowH - 4}" stroke="var(--line)" stroke-opacity="0.6"/>`;
+      });
+      g += `<text x="${sx(vmax / 2)}" y="${H + 6}" text-anchor="middle" font-size="12.5" fill="var(--muted)" style="font-family:var(--sans)">誤報（凍結 + base = 100）</text>`;
+      const el = document.getElementById('figC'); el.setAttribute('viewBox', `0 0 ${W} ${H + 14}`); el.innerHTML = g;
+    }
+  }
+
+  // ---------- data summary (design section) ----------
+  function renderDataSummary() {
+    const streams = scoped();
+    const TYPE = { binary: '二元', multi_classification: '多類別' };
+    let h = '<thead><tr><th>資料組</th><th class="num">串流</th><th>內容</th><th>模型</th></tr></thead><tbody>';
+    // counts and injected sources come from the streams themselves, so the text
+    // stays right whichever subset was run
+    const uniq = xs => [...new Set(xs)];
+    const synN = uniq(streams.filter(s => s.group === 'synthetic').map(s => s.task + '/' + s.drift_type))
+      .map(k => streams.filter(s => s.group === 'synthetic' && s.task + '/' + s.drift_type === k).length);
+    const synEach = uniq(synN).length === 1 ? `各 ${synN[0]} 條` : `各 ${Math.min(...synN)}–${Math.max(...synN)} 條`;
+    const inj = streams.filter(s => s.group === 'injected').map(s => s.drift_type.split('/'));
+    const what = {
+      synthetic: `合成資料，二元用 SEA、hyperplane，多類別用 RBF（4 類）；sudden / gradual / incremental / recurring ${synEach}，每條 10 萬筆`,
+      injected: `真實資料打亂後在已知位置注入一個漂移（${uniq(inj.map(d => d[0])).join('、')}；${uniq(inj.map(d => d[1])).join(' 和 ')}；注入方式 ${uniq(inj.map(d => d[2])).join('、')}）`,
+      insects: 'INSECTS 昆蟲感測資料，5 個 balanced 版本，6 類，有標準答案',
+      real: '真實資料（ai4i2020、airlines、electricity、gas_sensor、covertype），沒有標準答案，只比準確率'
+    };
+    GROUPS.forEach(g => {
+      const ss = streams.filter(s => s.group === g); if (!ss.length) return;
+      const ls = [...new Set(ss.flatMap(s => s.learners))];
+      h += `<tr><td><span class="grp">${GROUP_LABEL[g]}</span></td><td class="num">${ss.length}</td><td>${what[g]}</td><td class="mono">${ls.join(', ')}</td></tr>`;
+    });
+    document.getElementById('dataSummary').innerHTML = h + '</tbody>';
+  }
+
+  // ---------- summary ----------
+  const openGroups = new Set();
+  function renderSummary(learner) {
+    const rs = pick(learner);
+    const head = `<thead><tr><th>組別</th><th class="num">執行數</th><th class="num">計分漂移</th><th class="num">命中</th><th class="num">誤報</th><th class="num">超額命中</th><th class="num">漂移前誤報</th><th class="num">平均滾動準確率</th><th class="num">warning 期比例</th></tr></thead>`;
+    const box = document.getElementById('sumGroups');
+    box.querySelectorAll('details').forEach(d => { d.open ? openGroups.add(d.dataset.g) : openGroups.delete(d.dataset.g); });
+    let out = '';
+    GROUPS.forEach(g => {
+      const real = g === 'real';
+      const per = a => rs.filter(r => r.arm === a && byStream[r.stream].group === g);
+      const fb = per('freeze_base'), fe = per('freeze_e10bft');
+      if (!fb.length) return;
+      const tot = (x, k) => x.reduce((s, r) => s + (r[k] || 0), 0);
+      const nStreams = new Set(fb.map(r => r.stream)).size;
+      const headline = real
+        ? `警報 ${f0(tot(fb, 'n_events'))} → ${f0(tot(fe, 'n_events'))}（沒有標準答案）`
+        : `誤報 ${f0(tot(fb, 'fp'))} → ${f0(tot(fe, 'fp'))} · 命中 ${f0(tot(fb, 'tp'))} → ${f0(tot(fe, 'tp'))} / ${f0(tot(fb, 'n_scored_gt'))}`;
+      let h = '';
+      ARMS.forEach((a, i) => {
+        const x = rs.filter(r => r.arm === a && byStream[r.stream].group === g);
+        if (!x.length) return;
+        const sum = k => x.reduce((s, r) => s + (r[k] || 0), 0), mean = k => sum(k) / x.length;
+        h += `<tr><td><span class="armkey"><i class="sw" style="background:var(--a-${a})"></i>${ARM_LABEL[a]}</span></td>
+          <td class="num">${x.length}</td><td class="num">${real ? '–' : f0(sum('n_scored_gt'))}</td>
+          <td class="num">${real ? '–' : f0(sum('tp'))}</td>
+          <td class="num">${real ? '警報 ' + f0(sum('n_events')) : f0(sum('fp'))}</td>
+          <td class="num">${real ? '–' : f1(sum('excess_hits'))}</td><td class="num">${real ? '–' : f0(sum('pre_drift_fp'))}</td>
+          <td class="num">${f4(mean('mean_roll_acc'))}</td><td class="num">${pct(mean('frac_in_warning'))}</td></tr>`;
+      });
+      out += `<details data-g="${g}"${openGroups.has(g) ? ' open' : ''}><summary><span class="grp">${GROUP_LABEL[g]}</span><span class="sum-n">${nStreams} 條串流 · ${fb.length} 次執行 / 組</span><span class="sum-h mono">${headline}</span><span class="sum-note">凍結 + base → 凍結 + E10bFT</span></summary><div class="scroll"><table>${head}<tbody>${h}</tbody></table></div></details>`;
+    });
+    box.innerHTML = out;
+  }
+  let sumLearner = 'all', patLearner = 'all';
+  seg(document.getElementById('sumLearner'), learnerOpts, 'all', v => renderSummary(sumLearner = v));
+
+  // ---------- stream explorer ----------
+  let selStream = store.get('w2x2.stream') || streams[0].id;
+  if (!byStream[selStream]) selStream = streams[0].id;
+  const selS = document.getElementById('selStream'), selL = document.getElementById('selLearner');
+  function fillStreamMenu() {
+    const ss = scoped();
+    selS.innerHTML = GROUPS.map(g => {
+      const xs = ss.filter(s => s.group === g); if (!xs.length) return '';
+      return `<optgroup label="${GROUP_LABEL[g]}">${xs.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</optgroup>`;
+    }).join('');
+    if (!inScope(selStream) && ss.length) selStream = ss[0].id;
+  }
+  let view = { from: 0, to: 0 };
+  const zf = document.getElementById('zoomFrom'), zt = document.getElementById('zoomTo');
+
+  function selectStream(id) {
+    selStream = id; store.set('w2x2.stream', id);
+    selS.value = id;
+    const s = byStream[id];
+    const cur = selL.value;
+    selL.innerHTML = s.learners.map(l => `<option value="${l}">${l}</option>`).join('');
+    if (s.learners.includes(cur)) selL.value = cur;
+    view = { from: 0, to: s.n };
+    renderStream();
+  }
+  selS.onchange = () => selectStream(selS.value);
+  selL.onchange = () => renderStream();
+  const setView = (a, b) => { const s = byStream[selStream]; a = Math.max(0, Math.round(a)); b = Math.min(s.n, Math.round(b)); if (b - a < 200) return; view = { from: a, to: b }; renderStream(); };
+  zf.onchange = () => setView(+zf.value, view.to);
+  zt.onchange = () => setView(view.from, +zt.value);
+  document.getElementById('zoomAll').onclick = () => setView(0, byStream[selStream].n);
+  document.getElementById('gtChips').onclick = e => { const b = e.target.closest('button'); if (b) setView(+b.dataset.a - 2000, +b.dataset.b + S.score_ext + 2000); };
+
+  function niceTicks(a, b, n = 6) {
+    const span = b - a, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const st = [1, 2, 2.5, 5, 10].map(m => m * mag).find(m => span / m <= n) || 10 * mag;
+    const out = []; for (let v = Math.ceil(a / st) * st; v <= b; v += st) out.push(v); return out;
+  }
+
+  function renderStream() {
+    const s = byStream[selStream], learner = selL.value || s.learners[0];
+    const rs = ARMS.map(a => runs[runKey(s.id, learner, a)]).filter(Boolean);
+    zf.value = view.from; zt.value = view.to;
+    const info = [['資料組', GROUP_LABEL[s.group]], ['任務', s.task === 'binary' ? '二元分類' : '多類別分類'], ['來源', s.source], ['漂移做法', s.how],
+      ['長度', f0(s.n) + ' 筆'], ['特徵數', s.n_features], ['漂移數（標準答案）', s.intervals.length || '沒有標準答案']];
+    document.getElementById('streamInfo').innerHTML = info.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('');
+    const gtc = document.getElementById('gtChips');
+    gtc.innerHTML = s.intervals.map(([a, b], i) => `<button type="button" data-a="${a}" data-b="${b}" title="${a.toLocaleString('en-US')}–${b.toLocaleString('en-US')}">#${i + 1} ${kfmt(a)}</button>`).join('');
+    document.getElementById('gtLabel').hidden = !s.intervals.length;
+
+    // geometry
+    const W = 1000, L = 128, R = 16, top = 34, accH = 150, gap = 30, laneH = 34, axisH = 26;
+    const lanesTop = top + accH + gap, H = lanesTop + ARMS.length * laneH + axisH;
+    const { from, to } = view, sx = v => L + ((v - from) / (to - from)) * (W - L - R);
+    const clipX = v => Math.max(L, Math.min(W - R, sx(v)));
+    const visible = (a, b) => b >= from && a <= to;
+    let svg = '';
+
+    // ground-truth bands + scoring windows (behind everything)
+    s.intervals.forEach(([a, b], i) => {
+      const we = b + S.score_ext;
+      if (visible(a, we)) {
+        svg += `<rect x="${clipX(a)}" y="${top}" width="${Math.max(0, clipX(we) - clipX(a))}" height="${H - top - axisH}" fill="var(--win)" fill-opacity="0.08"><title>計分窗 #${i + 1}: ${a.toLocaleString('en-US')}–${we.toLocaleString('en-US')}</title></rect>`;
+      }
+      if (visible(a, b)) {
+        const x1 = clipX(a), x2 = Math.max(x1 + 2, clipX(b));
+        svg += `<rect x="${x1}" y="${top}" width="${x2 - x1}" height="${H - top - axisH}" fill="var(--gt)" fill-opacity="0.55"><title>漂移 #${i + 1}: ${a.toLocaleString('en-US')}–${b.toLocaleString('en-US')}</title></rect>`;
+      }
+    });
+
+    // rolling accuracy
+    const pts = rs.map(r => r.roll.filter(([t]) => t >= from && t <= to));
+    const vals = pts.flat().map(p => p[1]);
+    let ymin = vals.length ? Math.min(...vals) : 0, ymax = vals.length ? Math.max(...vals) : 1;
+    const pad = Math.max(0.01, (ymax - ymin) * 0.08); ymin = Math.max(0, ymin - pad); ymax = Math.min(1, ymax + pad);
+    const sy = v => top + accH - ((v - ymin) / (ymax - ymin)) * accH;
+    niceTicks(ymin, ymax, 4).forEach(v => {
+      svg += `<line x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}" stroke="var(--line)" stroke-width="1"/><text x="${L - 8}" y="${sy(v) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${v.toFixed(2)}</text>`;
+    });
+    svg += `<text x="${L - 8}" y="${top - 16}" text-anchor="end" font-size="11" fill="var(--muted)">滾動準確率</text>`;
+    rs.forEach((r, i) => {
+      const p = pts[i]; if (p.length < 2) return;
+      svg += `<polyline fill="none" stroke="var(--a-${r.arm})" stroke-width="${r.arm.startsWith('learn') ? 1.8 : 1.4}" ${r.arm.startsWith('freeze') ? 'stroke-dasharray="5 3"' : ''} points="${p.map(([t, v]) => sx(t).toFixed(1) + ',' + sy(v).toFixed(1)).join(' ')}"><title>${ARM_LABEL[r.arm]}：平均滾動準確率 ${f4(r.mean_roll_acc)}</title></polyline>`;
+    });
+
+    // lanes
+    ARMS.forEach((a, i) => {
+      const r = runs[runKey(s.id, learner, a)], y = lanesTop + i * laneH, mid = y + laneH / 2;
+      svg += `<line x1="${L}" x2="${W - R}" y1="${y + laneH}" y2="${y + laneH}" stroke="var(--line)"/>`;
+      svg += `<rect x="4" y="${mid - 5}" width="10" height="10" rx="2" fill="var(--a-${a})"/><text x="20" y="${mid + 4}" font-size="11.5" fill="var(--ink)">${ARM_LABEL[a]}</text>`;
+      if (!r) return;
+      r.spans.forEach(([p, q]) => {
+        if (!visible(p, q)) return;
+        const x1 = clipX(p), x2 = Math.max(x1 + 1.5, clipX(q));
+        svg += `<rect x="${x1}" y="${mid - 7}" width="${x2 - x1}" height="14" fill="var(--a-${a})" fill-opacity="0.28"><title>warning ${p.toLocaleString('en-US')}–${q.toLocaleString('en-US')}（${(q - p).toLocaleString('en-US')} 步）</title></rect>`;
+      });
+      if (r.events) {
+        r.events.forEach(([w, c, lab]) => {
+          if (!visible(w, c)) return;
+          const col = s.group === 'real' ? 'var(--nogt)' : LCOL[lab3(lab)];
+          const name = s.group === 'real' ? '警報（沒有標準答案）' : LBL[lab3(lab)];
+          svg += `<g><line x1="${clipX(w)}" x2="${Math.max(clipX(w), clipX(c))}" y1="${mid}" y2="${mid}" stroke="${col}" stroke-width="2"/><circle cx="${clipX(w)}" cy="${mid}" r="4.5" fill="${col}" stroke="var(--surface)" stroke-width="1"/><title>${name}：warning ${w.toLocaleString('en-US')} → 確認 ${c.toLocaleString('en-US')}（${(c - w).toLocaleString('en-US')} 步）</title></g>`;
+        });
+      } else {
+        svg += `<text x="${W - R - 4}" y="${mid + 4}" text-anchor="end" font-size="11" fill="var(--muted)">這組沒有逐事件紀錄，只畫 warning 期間</text>`;
+      }
+    });
+
+    // x axis
+    const ay = H - axisH + 4;
+    niceTicks(from, to, 8).forEach(v => {
+      svg += `<line x1="${sx(v)}" x2="${sx(v)}" y1="${ay - 4}" y2="${ay}" stroke="var(--muted)"/><text x="${sx(v)}" y="${ay + 14}" text-anchor="middle" font-size="11" fill="var(--muted)">${kfmt(v)}</text>`;
+    });
+    svg += `<text x="${W - R}" y="${top - 16}" text-anchor="end" font-size="11" fill="var(--muted)">${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} 步</text>`;
+    const el = document.getElementById('streamChart');
+    el.setAttribute('viewBox', `0 0 ${W} ${H}`); el.innerHTML = svg;
+
+    // legend + table
+    const evLegend = s.group === 'real'
+      ? `<span><i class="sw dot" style="background:var(--nogt)"></i>警報（沒有標準答案）</span>`
+      : Object.keys(LBL).map(k => `<span><i class="sw dot" style="background:${LCOL[k]}"></i>${LBL[k]}</span>`).join('');
+    document.getElementById('streamLegend').innerHTML =
+      ARMS.map(a => `<span><i class="sw line" style="background:var(--a-${a})"></i>${ARM_LABEL[a]}${a.startsWith('freeze') ? '（虛線）' : ''}</span>`).join('') +
+      (s.intervals.length ? `<span><i class="sw" style="background:var(--gt);opacity:.6"></i>漂移區間</span><span><i class="sw" style="background:var(--win);opacity:.18"></i>計分窗（+${S.score_ext}）</span>` : '') + evLegend;
+    const real = s.group === 'real';
+    let h = `<thead><tr><th>組別</th><th class="num">平均滾動準確率</th><th class="num">warning 期比例</th><th class="num">warning 次數</th><th class="num">偵測事件</th>${real ? '' : '<th class="num">命中</th><th class="num">窗內重複</th><th class="num">誤報</th><th class="num">超額命中</th><th class="num">延遲中位數</th>'}</tr></thead><tbody>`;
+    ARMS.forEach(a => {
+      const r = runs[runKey(s.id, learner, a)]; if (!r) return;
+      h += `<tr><td><span class="armkey"><i class="sw" style="background:var(--a-${a})"></i>${ARM_LABEL[a]}</span></td><td class="num">${f4(r.mean_roll_acc)}</td><td class="num">${pct(r.frac_in_warning)}</td><td class="num">${f0(r.n_warnings)}</td><td class="num">${f0(r.n_events)}</td>
+        ${real ? '' : `<td class="num">${f0(r.tp)} / ${f0(r.n_scored_gt)}</td><td class="num">${f0(r.echo_inwin)}</td><td class="num">${f0(r.fp)}</td><td class="num">${f1(r.excess_hits)}</td><td class="num">${r.median_delay == null ? '–' : f0(r.median_delay) + ' 步'}</td>`}</tr>`;
+    });
+    document.getElementById('streamTable').innerHTML = h + '</tbody>';
+  }
+
+  // ---------- detection patterns ----------
+  function renderPatterns(learner) {
+    const rs = pick(learner);
+    document.getElementById('patLegend').innerHTML = Object.keys(LBL).map(k => `<span><i class="sw" style="background:${LCOL[k]}"></i>${LBL[k]}</span>`).join('') + `<span><i class="sw" style="background:var(--nogt)"></i>警報（real，沒有標準答案）</span>`;
+    let cards = '';
+    GROUPS.forEach(g => {
+      const counts = ARMS.map(a => {
+        const x = rs.filter(r => r.arm === a && byStream[r.stream].group === g);
+        const c = { hit: 0, echo_inwin: 0, fp: 0, all: 0, n: x.length };
+        x.forEach(r => { c.hit += r.tp || 0; c.echo_inwin += r.echo_inwin || 0; c.fp += r.fp || 0; c.all += r.n_events || 0; });
+        return [a, c];
+      }).filter(([, c]) => c.n);
+      if (!counts.length) return;
+      const max = Math.max(...counts.map(([, c]) => c.all), 1);
+      cards += `<div class="card"><h3>${GROUP_LABEL[g]} <span class="muted" style="font-weight:400">· ${counts[0][1].n} 次執行 / 組</span></h3>` +
+        counts.map(([a, c]) => {
+          const parts = g === 'real' ? [['nogt', c.all]] : Object.keys(LBL).map(k => [k, c[k]]);
+          const seg_ = parts.map(([k, v]) => v ? `<i style="width:${(v / max * 100).toFixed(2)}%;background:${k === 'nogt' ? 'var(--nogt)' : LCOL[k]}" title="${k === 'nogt' ? '警報' : LBL[k]}：${v}"></i>` : '').join('');
+          return `<div class="bar-row"><span class="lab">${ARM_LABEL[a]}</span><div style="display:grid;gap:2px"><div class="stack">${seg_}</div><span class="note mono">${g === 'real' ? `警報 ${c.all}` : `命中 ${c.hit} · 重複 ${c.echo_inwin} · 誤報 ${c.fp}`}</span></div></div>`;
+        }).join('') + `</div>`;
+    });
+    document.getElementById('patCards').innerHTML = cards;
+
+    // by drift type
+    const cells = [];
+    scoped().forEach(s => {
+      if (s.group === 'real') return;
+      // recurring split by variant and INSECTS by stream, to match the final set's 11 categories
+      const dt = s.drift_type === 'recurring' ? 'recurring_' + s.name.split('_')[1] : s.drift_type;
+      const key = s.group === 'synthetic' ? `synthetic · ${s.task === 'binary' ? '二元' : '多類別'} · ${dt}`
+        : s.group === 'injected' ? `injected · ${s.how.split(' · ')[1] || ''}` : `INSECTS · ${s.name}`;
+      if (!cells.includes(key)) cells.push(key);
+      s._cell = key;
+    });
+    let h = `<thead><tr><th>資料 · 漂移類型</th>${ARMS.map(a => `<th class="num"><span class="armkey"><i class="sw" style="background:var(--a-${a})"></i>${ARM_LABEL[a]}</span></th>`).join('')}</tr></thead><tbody>`;
+    cells.forEach(cell => {
+      h += `<tr><td>${esc(cell)}</td>` + ARMS.map(a => {
+        const x = rs.filter(r => r.arm === a && byStream[r.stream]._cell === cell);
+        if (!x.length) return '<td class="num">–</td>';
+        const tp = x.reduce((s, r) => s + (r.tp || 0), 0), gt = x.reduce((s, r) => s + (r.n_scored_gt || 0), 0), fp = x.reduce((s, r) => s + (r.fp || 0), 0) / x.length;
+        return `<td class="num">${tp} / ${gt} · ${fp.toFixed(1)}</td>`;
+      }).join('') + '</tr>';
+    });
+    document.getElementById('typeTable').innerHTML = h + '</tbody>';
+  }
+  seg(document.getElementById('patLearner'), learnerOpts, 'all', v => renderPatterns(patLearner = v));
+
+  document.getElementById('foot').textContent =
+    '資料來源：scripts/validate_learn_during_warning.py 的 runs.csv；漂移區間取自各串流的 *_drift_times.txt。滾動準確率每 500 步取一點。';
+
+  function setScope(id) {
+    scope = id; store.set('w2x2.scope', id);
+    const sc = SCOPES.find(x => x.id === id);
+    scopeSet = new Set(sc.streams);
+    document.querySelectorAll('[data-scope]').forEach(el => { el.hidden = el.dataset.scope !== id; });
+    document.getElementById('scopeNote').textContent = id === 'final'
+      ? 'INSECTS 5 條 + 多類別合成資料（sudden、gradual、incremental、recurring_sudden / _gradual / _incremental）'
+      : '';
+    renderLede(); drawFigure(); renderDataSummary(); renderSummary(sumLearner); renderPatterns(patLearner);
+    fillStreamMenu(); selectStream(selStream);
+  }
+  seg(document.getElementById('scopeSeg'), SCOPES.map(x => [x.id, `${x.label}（${x.streams.length} 條）`]), scope, setScope);
+  setScope(scope);
+})();
+</script>

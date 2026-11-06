@@ -26,11 +26,14 @@ import csv
 import json
 import math
 import os
+import re
 import statistics
 import sys
 import time
 import traceback
 from multiprocessing import Pool
+
+import numpy as np
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -46,9 +49,12 @@ LEARNERS: Dict[str, Tuple[str, Dict[str, Any]]] = {
     "ht": ("ht", {}),
     "hf": ("hf", {}),
     "hf_all": ("hf", {"max_features": None}),
+    # Main learner of the I1/I2 ablation (scripts/run_e1_e2.py on
+    # feat/ecpf-dataflow-lifecycle), which the poster's Table 3 comes from.
+    "hf10sqrt": ("hf", {"n_trees": 10, "max_features": "sqrt"}),
 }
 # Rough per-100k-sample cost, used only to start the longest jobs first.
-COST = {"ht": 1, "hf": 7, "hf_all": 11}
+COST = {"ht": 1, "hf": 7, "hf_all": 11, "hf10sqrt": 14}
 
 # E10bFT as documented in docs/實驗脈絡總覽.md, minus the regression-only
 # ecpf_guard_frozen_scale (every stream here is classification).
@@ -141,7 +147,8 @@ def score_events(events: List[Dict[str, Any]], intervals: List[Tuple[int, int]],
     starts = [s for s, _ in intervals]
     claimed, hit_starts, delays = set(), set(), []
     count = {"hit": 0, "echo_inwin": 0, "echo": 0, "orphan": 0}
-    for wt in sorted(int(e["warning_t"]) for e in events):
+    labelled = []
+    for wt, ct in sorted((int(e["warning_t"]), int(e["confirmation_t"])) for e in events):
         win = next((k for k, (s, e) in enumerate(windows) if s <= wt <= e), None)
         prev_gt = max((s for s in starts if s <= wt), default=None)
         if win is not None and win not in claimed:
@@ -156,6 +163,7 @@ def score_events(events: List[Dict[str, Any]], intervals: List[Tuple[int, int]],
         else:
             label = "orphan"
         count[label] += 1
+        labelled.append([wt, ct, label])
     fp = count["echo"] + count["orphan"]
 
     clipped = sorted((s, min(e, n)) for s, e in windows)
@@ -172,12 +180,87 @@ def score_events(events: List[Dict[str, Any]], intervals: List[Tuple[int, int]],
         echo_inwin=count["echo_inwin"], chance_hits=chance, excess_hits=count["hit"] - chance,
         pre_drift_fp=sum(1 for e in events if first is not None and e["warning_t"] < first),
         median_delay=statistics.median(delays) if delays else None,
+        events=json.dumps(labelled),
     )
+
+
+def timing_fields(log: List[Dict[str, float]]) -> Dict[str, Any]:
+    if not log:
+        return dict(n_drift_handled=0)
+    med = lambda k: statistics.median(d[k] for d in log)
+    return dict(
+        n_drift_handled=len(log),
+        buffer_median=med("buffer"), fit_ms_median=med("fit_ms"), drift_ms_median=med("drift_ms"),
+        fit_ms_max=max(d["fit_ms"] for d in log), drift_ms_total=sum(d["drift_ms"] for d in log),
+        drift_timing=json.dumps([[d["buffer"], round(d["fit_ms"], 2), round(d["drift_ms"], 2), d["pool"]]
+                                 for d in log]),
+    )
+
+
+def _time_drift_handling(log: List[Dict[str, float]]) -> None:
+    """Time each ECPF drift: the whole on_drift() call, and inside it the fit of
+    the fresh model on the warning buffer. One dict per drift goes to ``log``."""
+    from src import ecpf as E
+
+    if getattr(E.ECPFMetaLearner, "_timed", False):
+        return
+    orig_drift, orig_fit = E.ECPFMetaLearner.on_drift, E.ECPFMetaLearner._fit_on_buffer
+    fit_s: List[float] = []
+
+    def timed_fit(self, model, buffer):
+        t0 = time.perf_counter()
+        orig_fit(self, model, buffer)
+        fit_s.append(time.perf_counter() - t0)
+
+    def timed_drift(self, prediction_model, buffer):
+        fit_s.clear()
+        t0 = time.perf_counter()
+        out = orig_drift(self, prediction_model, buffer)
+        log.append({"buffer": len(buffer), "fit_ms": 1000 * sum(fit_s),
+                    "drift_ms": 1000 * (time.perf_counter() - t0),
+                    "pool": sum(1 for m in self.slots if m is not None)})
+        return out
+
+    E.ECPFMetaLearner._fit_on_buffer = timed_fit
+    E.ECPFMetaLearner.on_drift = timed_drift
+    E.ECPFMetaLearner._timed = True
+
+
+DRIFT_LOG: List[Dict[str, float]] = []
+STEP_LOG: List[Tuple[int, int]] = []
+
+
+def _record_steps(log: List[Tuple[int, int]]) -> None:
+    """Record (t, correct) for every prediction the pipeline makes."""
+    from src.pipeline import ConceptDriftPipeline as CP
+
+    if getattr(CP, "_steps_recorded", False):
+        return
+    orig = CP.run_stream
+
+    def run_stream(self, *a, **kw):
+        for out in orig(self, *a, **kw):
+            t, y_true, y_pred = out[0], out[1], out[2]
+            log.append((int(t), int(y_pred == y_true)))
+            yield out
+
+    CP.run_stream = run_stream
+    CP._steps_recorded = True
+
+
+def correct_path(out: Path, stream: str, learner: str, arm: str) -> Path:
+    return out / "correct" / (re.sub(r"[^A-Za-z0-9_.-]+", "__", stream) + f"__{learner}__{arm}.npz")
 
 
 def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
     import core.run as cr
     from src.pipeline import load_recurring_stream_pair as _load
+
+    _time_drift_handling(DRIFT_LOG)
+    DRIFT_LOG.clear()
+    if job.get("correct_dir"):
+        _record_steps(STEP_LOG)
+        STEP_LOG.clear()
 
     # Real streams ship without a *_drift_times.txt; the batch loader insists
     # on one, so fall back to "no known drifts" instead of crashing.
@@ -246,11 +329,20 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
         n_warnings=len(spans),
         n_events=len(res.events), n_scored_gt=len(ivs),
         **score_events(res.events, ivs, n),
+        **timing_fields(DRIFT_LOG),
         reused_older=reused_older, reuse_beats_new=reuse_beats_new,
         leader_swaps=res.leader_swaps,
         roll_curve=json.dumps([[t, round(v, 4)] for t, v in rolls[::10]]),
         warning_spans=json.dumps([[int(a), int(b)] for a, b in spans]),
     )
+    if job.get("correct_dir") and STEP_LOG:
+        # 1 = correct, 0 = wrong, 2 = no prediction recorded at that step
+        arr = np.full(n, 2, dtype=np.uint8)
+        ts, cs = zip(*STEP_LOG)
+        arr[np.asarray(ts)] = np.asarray(cs, dtype=np.uint8)
+        dest = correct_path(Path(job["correct_dir"]), job["stream"], job["learner"], job["arm"])
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(dest, correct=arr)
     return {"key": key, "run": run, "gt": gt_drift_rows(res, key)}
 
 
@@ -268,7 +360,8 @@ RUN_FIELDS = ["stream", "group", "task", "drift_type", "learner", "arm", "delta"
               "roll_acc_outside_warning", "frac_in_warning", "n_warnings", "n_events",
               "n_scored_gt", "tp", "fp", "echo", "orphan", "echo_inwin", "chance_hits",
               "excess_hits", "pre_drift_fp", "median_delay", "reused_older", "reuse_beats_new",
-              "leader_swaps", "roll_curve", "warning_spans"]
+              "leader_swaps", "n_drift_handled", "buffer_median", "fit_ms_median", "drift_ms_median",
+              "fit_ms_max", "drift_ms_total", "roll_curve", "warning_spans", "events", "drift_timing"]
 GT_FIELDS = ["stream", "group", "task", "drift_type", "learner", "arm", "gt_index", "gt_t",
              "acc_pre", "acc_trough", "drop", "recovery_steps", "recovered"] + \
             [f"acc_post_{w}" for w in POST_WINDOWS]
@@ -291,6 +384,8 @@ def main() -> None:
                     help="regex; keep only streams whose path matches")
     ap.add_argument("--streams-from", default="",
                     help="comma list of earlier runs.csv files; keep only the streams they ran")
+    ap.add_argument("--save-correct", action="store_true",
+                    help="also save every step's correct/wrong to <out>/correct/*.npz")
     ap.add_argument("--smoke", action="store_true", help="2 streams x ht, 5k samples")
     args = ap.parse_args()
 
@@ -346,7 +441,7 @@ def main() -> None:
                 if (name, lr, arm) in done:
                     continue
                 jobs.append(dict(s, stream=name, learner=lr, arm=arm, max_steps=args.max_steps,
-                                 delta=args.delta))
+                                 delta=args.delta, correct_dir=str(out) if args.save_correct else ""))
     jobs.sort(key=lambda j: -COST[j["learner"]])
     print(f"{len(jobs)} runs to do ({len(done)} already done) -> {out}", flush=True)
 
