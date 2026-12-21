@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>模型池淘汰規則實驗</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
+<style>
+/* Layout: one reading column (~46em) with figures breaking out to a wider band; cool lab-notebook neutrals, series colors reserved for the charts. */
+:root {
+  color-scheme: light;
+  --bg: #f4f6f8;
+  --paper: #fcfcfb;
+  --ink: #12161d;
+  --ink-2: #4a5160;
+  --muted: #7d838f;
+  --rule: #dfe3e8;
+  --axis: #c3c8cf;
+  --grid: #e6e9ed;
+  --accent: #2c4a7a;
+  --accent-wash: #e5ecf6;
+  --s-rent: #2a78d6;
+  --s-freq: #eb6834;
+  --s-density: #1baf7a;
+  --s-ctrl: #12161d;
+  --s-entry: #8a8f99;
+  --good: #006300;
+  --bad: #b3261e;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-display: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-data: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --col: 46rem;
+  --wide: 68rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1216; --paper: #181b20; --ink: #eceef1; --ink-2: #b9bfca; --muted: #868c97;
+    --rule: #2b3038; --axis: #3a4049; --grid: #252a31; --accent: #9db8e6; --accent-wash: #1d2735;
+    --s-rent: #3987e5; --s-freq: #d95926; --s-density: #199e70; --s-ctrl: #eceef1; --s-entry: #8a8f99;
+    --good: #3cbf3c; --bad: #ef7a72;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1216; --paper: #181b20; --ink: #eceef1; --ink-2: #b9bfca; --muted: #868c97;
+  --rule: #2b3038; --axis: #3a4049; --grid: #252a31; --accent: #9db8e6; --accent-wash: #1d2735;
+  --s-rent: #3987e5; --s-freq: #d95926; --s-density: #199e70; --s-ctrl: #eceef1; --s-entry: #8a8f99;
+  --good: #3cbf3c; --bad: #ef7a72;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font-family: var(--font-body); font-size: 16px; line-height: 1.75;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 4rem;
+}
+.col { max-width: var(--col); margin-inline: auto; }
+.wide { max-width: var(--wide); margin-inline: auto; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.3; margin: 0; }
+h1 { font-size: clamp(1.9rem, 4.5vw, 2.7rem); font-weight: 900; letter-spacing: .01em; }
+h2 { font-size: 1.5rem; font-weight: 700; }
+h3 { font-size: 1.12rem; font-weight: 700; }
+p { margin: 0; }
+.stack { display: flex; flex-direction: column; gap: 1rem; }
+.eyebrow { font-family: var(--font-data); font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.num { font-family: var(--font-data); font-variant-numeric: tabular-nums; }
+code, .mono { font-family: var(--font-data); font-size: .88em; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+header.top { padding-block: 3.5rem 2.25rem; border-bottom: 1px solid var(--rule); }
+header.top .stack { gap: .9rem; }
+.lede { font-size: 1.12rem; color: var(--ink-2); max-width: 40em; }
+.meta { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; font-size: .85rem; color: var(--muted); }
+.meta b { color: var(--ink-2); font-weight: 500; }
+nav.toc { display: flex; flex-wrap: wrap; gap: .35rem 1.1rem; font-size: .9rem; padding-top: .4rem; }
+nav.toc a { text-decoration: none; color: var(--ink-2); border-bottom: 1px solid var(--rule); }
+nav.toc a:hover { color: var(--accent); border-color: var(--accent); }
+
+section { padding-block: 3rem 0; }
+section > .col > h2 { display: flex; gap: .7rem; align-items: baseline; }
+section > .col > h2 .sec { font-family: var(--font-data); font-size: .95rem; color: var(--muted); font-weight: 400; }
+
+/* summary */
+.verdicts { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; margin-top: 1.5rem; }
+.verdict { background: var(--paper); border: 1px solid var(--rule); border-radius: 6px; padding: 1.1rem 1.2rem; display: flex; flex-direction: column; gap: .55rem; min-width: 0; }
+.verdict .name { display: flex; align-items: center; gap: .55rem; font-weight: 700; }
+.verdict .role { font-size: .85rem; color: var(--ink-2); }
+.verdict dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: .15rem .8rem; font-size: .88rem; }
+.verdict dt { color: var(--muted); }
+.verdict dd { margin: 0; text-align: right; white-space: nowrap; font-size: .84rem; }
+.verdict .name svg { align-self: flex-start; margin-top: .35em; }
+.swatch { width: 14px; height: 14px; flex: none; }
+
+/* pipeline diagram */
+.flow { list-style: none; padding: 0; margin: 1.25rem 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .6rem; counter-reset: step; }
+.flow li { counter-increment: step; background: var(--paper); border: 1px solid var(--rule); border-radius: 6px; padding: .75rem .85rem; font-size: .88rem; line-height: 1.55; display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
+.flow li::before { content: counter(step); font-family: var(--font-data); font-size: .78rem; color: var(--muted); }
+.flow li.ours { background: var(--accent-wash); border-color: var(--accent); }
+.flow li.ours::after { content: "本研究修改的步驟"; font-size: .74rem; color: var(--accent); font-weight: 700; }
+
+/* algorithm cards */
+.algos { display: grid; gap: 1rem; margin-top: 1.25rem; }
+.algo { background: var(--paper); border: 1px solid var(--rule); border-radius: 6px; padding: 1.15rem 1.25rem; display: grid; grid-template-columns: 1fr; gap: .6rem; min-width: 0; }
+.algo header { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.algo .tag { font-family: var(--font-data); font-size: .74rem; color: var(--muted); border: 1px solid var(--rule); border-radius: 3px; padding: 0 .4rem; }
+.formula { font-family: var(--font-data); font-size: .86rem; background: var(--bg); border-radius: 4px; padding: .55rem .75rem; overflow-x: auto; white-space: nowrap; color: var(--ink); }
+.algo p { font-size: .95rem; color: var(--ink-2); }
+.algo.ctrl { background: transparent; border-style: dashed; }
+
+table.plain { width: 100%; border-collapse: collapse; font-size: .9rem; }
+table.plain th, table.plain td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+table.plain th { font-weight: 500; color: var(--muted); font-size: .8rem; }
+.scroll { overflow-x: auto; }
+
+/* figures */
+figure { margin: 2rem 0 0; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; padding: 1.25rem 1.25rem 1rem; min-width: 0; }
+figure .fig-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .75rem 1.5rem; align-items: flex-start; }
+figure .fig-title { display: flex; flex-direction: column; gap: .2rem; min-width: 0; max-width: 40rem; }
+figure .fig-title .eyebrow { color: var(--muted); }
+figcaption { font-size: .86rem; color: var(--ink-2); margin-top: .9rem; line-height: 1.65; max-width: 48rem; }
+.legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; font-size: .82rem; color: var(--ink-2); margin-top: .9rem; }
+.legend span { display: inline-flex; align-items: center; gap: .35rem; }
+.legend svg { overflow: visible; }
+
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; flex: none; }
+.seg button { font: inherit; font-size: .82rem; background: transparent; color: var(--ink-2); border: 0; padding: .35rem .8rem; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--rule); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.seg-wrap { display: flex; flex-wrap: wrap; margin-top: .9rem; width: fit-content; max-width: 100%; }
+.seg-wrap button { border-left: 0 !important; border-right: 1px solid var(--rule); }
+.seg-wrap button:last-child { border-right: 0; }
+.tl-note { font-size: .8rem; color: var(--ink-2); margin-top: .5rem; }
+.controls-bar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(6px); padding-block: .6rem; margin-top: 1.25rem; border-bottom: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; font-size: .85rem; color: var(--ink-2); }
+
+.panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 1.25rem 1.5rem; margin-top: 1rem; }
+.panel { min-width: 0; }
+.panel h4 { margin: 0 0 .15rem; font-size: .92rem; font-weight: 700; }
+.panel .sub { font-size: .76rem; color: var(--muted); }
+svg.chart { display: block; width: 100%; height: auto; overflow: visible; }
+svg.chart text { fill: var(--muted); font-family: var(--font-data); font-size: 11px; }
+svg.chart .tick line { stroke: var(--grid); }
+svg.chart .base { stroke: var(--axis); }
+svg.chart .zero { stroke: var(--ink-2); stroke-width: 1; }
+svg.chart .front { fill: none; stroke: var(--ink-2); stroke-width: 1.25; stroke-dasharray: 4 3; opacity: .7; }
+svg.chart .rowlab { fill: var(--ink-2); font-family: var(--font-body); font-size: 12px; }
+svg.chart .lane { fill: var(--bg); }
+svg.chart .pt { cursor: default; }
+svg.chart .pt:focus { outline: none; }
+svg.chart .pt:focus .hit, svg.chart .pt:hover .hit { fill: var(--accent); fill-opacity: .12; }
+svg.chart .hit { fill: transparent; }
+
+.tip { position: fixed; z-index: 20; pointer-events: none; background: var(--paper); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.12); padding: .5rem .65rem; font-size: .8rem; line-height: 1.5; max-width: 17rem; }
+.tip .t { font-weight: 700; margin-bottom: .2rem; }
+.tip .r { display: flex; justify-content: space-between; gap: 1rem; }
+.tip .r span:last-child { font-family: var(--font-data); font-variant-numeric: tabular-nums; }
+
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 1.5rem; margin-top: 1rem; }
+
+table.data { border-collapse: collapse; font-size: .82rem; width: 100%; min-width: 46rem; }
+table.data th, table.data td { padding: .4rem .55rem; border-bottom: 1px solid var(--rule); text-align: right; white-space: nowrap; }
+table.data th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--paper); }
+table.data td:first-child, table.data th:first-child, table.data td:nth-child(2), table.data th:nth-child(2) { text-align: left; }
+table.data td { font-family: var(--font-data); font-variant-numeric: tabular-nums; }
+table.data td.lbl { font-family: var(--font-body); }
+table.data tr.grp td { border-top: 1px solid var(--axis); }
+.up { color: var(--good); }
+.down { color: var(--bad); }
+
+.callout { border-left: 3px solid var(--accent); padding: .3rem 0 .3rem 1rem; color: var(--ink-2); }
+ul.tight { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: .45rem; }
+ul.tight li { padding-left: .1rem; }
+.limits li b { color: var(--ink); }
+footer { margin-top: 3.5rem; padding-top: 1.25rem; border-top: 1px solid var(--rule); font-size: .82rem; color: var(--muted); }
+@media (prefers-reduced-motion: no-preference) { .seg button { transition: background .15s, color .15s; } }
+@media (max-width: 30rem) { body { font-size: 15px; } figure { padding: 1rem .8rem .8rem; } }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="col stack">
+    <span class="eyebrow">期末專題 · 實驗方法與結果 · 組內共享文件</span>
+    <h1>模型池淘汰規則實驗</h1>
+    <p class="lede">改變模型池「該丟掉哪個舊模型」的規則，就能讓池子的平均記憶體少掉 8% 到 86%。66 組比較中有 37 組準確率損失不超過 0.5 個百分點，其中 8 組反而提升超過 0.5 點；損失較大的情況集中在有重現的資料上。本文整理三個最值得發表的淘汰規則、實驗設計，以及支持與不支持它們的數據。</p>
+    <div class="meta">
+      <span><b>資料來源</b>&nbsp;<span class="mono">outputs/benchmark_poolfade_mc</span>（2026-10-25 跑完，450 次 run）</span>
+      <span><b>整理日期</b>&nbsp;2026-10-25</span>
+    </div>
+    <nav class="toc" aria-label="目錄">
+      <a href="#summary">結論摘要</a><a href="#background">背景</a><a href="#method">實驗方法</a><a href="#results">實驗結果</a><a href="#discussion">討論與限制</a><a href="#conclusion">發表建議</a>
+    </nav>
+  </div>
+</header>
+
+<section id="summary">
+  <div class="col">
+    <h2><span class="sec">0</span>結論摘要</h2>
+    <div class="stack" style="margin-top:1rem">
+      <p>我們在兩種系統骨幹（主方法 lw1、ECPF 論文設定）和十一組資料集上，把原本的淘汰規則換成會考慮記憶體的版本。和原本的規則比，三個算法都大幅降低池的平均記憶體。它們的差別在於「省多少」和「準確率最壞會掉多少」之間的取捨。</p>
+    </div>
+    <div class="verdicts">
+      <div class="verdict">
+        <div class="name"><svg class="swatch" viewBox="-7 -7 14 14" aria-hidden="true"><path d="M0,-6 L6,0 L0,6 L-6,0Z" fill="var(--s-freq)"/></svg>Freq（預算＋重用頻率）</div>
+        <div class="role">省最多記憶體，在準確率與記憶體的取捨前緣上出現最多次。</div>
+        <dl>
+          <dt>記憶體</dt><dd class="num">−21% ～ −86%</dd>
+          <dt>準確率變化</dt><dd class="num">−4.31 ～ +1.53 點</dd>
+          <dt>上前緣次數</dt><dd class="num">13 / 22</dd>
+        </dl>
+      </div>
+      <div class="verdict">
+        <div class="name"><svg class="swatch" viewBox="-7 -7 14 14" aria-hidden="true"><circle r="6" fill="var(--s-rent)"/></svg>Rent（記憶體租金）</div>
+        <div class="role">最穩：準確率最壞的情況損失最小，省得比 Freq 少一些。</div>
+        <dl>
+          <dt>記憶體</dt><dd class="num">−8% ～ −73%</dd>
+          <dt>準確率變化</dt><dd class="num">−2.70 ～ +1.10 點</dd>
+          <dt>上前緣次數</dt><dd class="num">12 / 22</dd>
+        </dl>
+      </div>
+      <div class="verdict">
+        <div class="name"><svg class="swatch" viewBox="-7 -7 14 14" aria-hidden="true"><path d="M0,-6.5 L6,4.5 L-6,4.5Z" fill="var(--s-density)"/></svg>Density（預算＋每 KB 價值）</div>
+        <div class="role">Freq 拿掉「重用頻率」後的版本，用來證明頻率這一項有沒有用。</div>
+        <dl>
+          <dt>記憶體</dt><dd class="num">−21% ～ −85%</dd>
+          <dt>準確率變化</dt><dd class="num">−4.31 ～ +1.26 點</dd>
+          <dt>上前緣次數</dt><dd class="num">8 / 22</dd>
+        </dl>
+      </div>
+    </div>
+    <p style="font-size:.85rem;color:var(--muted);margin-top:.8rem">範圍取自 11 組資料集 × 2 種骨幹共 22 組比較，相對於同骨幹、使用原始淘汰規則的對照組。準確率變化以百分點計。「上前緣次數」是在每組 5 個設定（3 個算法、無池、原始規則）之間計算的 Pareto 前緣。</p>
+  </div>
+</section>
+
+<section id="background">
+  <div class="col stack">
+    <h2><span class="sec">1</span>背景：模型池為什麼會吃記憶體</h2>
+    <p>資料串流會發生概念漂移（concept drift），也就是資料的規律改變了。若舊的規律之後又回來（重現，recurring），最省事的做法是把以前學好的模型拿出來重用，而不是從零開始學。ECPF（Anderson 等人，TKDE）就是這樣的框架：每次偵測到漂移，就把目前的模型凍結存進「模型池」，之後再從池裡挑最適合新資料的模型。</p>
+    <p>問題在於池子會一直長。每個模型都是一棵 Hoeffding Tree，大小從數十 KB 到上千 KB 都有。原本的淘汰規則只看「多久沒被當成主模型」：使用中的模型每次漂移加 15 分、其他模型扣 1 分，分數歸零才淘汰，池上限 10 個，完全不看模型有多大，也不看它被重用時到底有沒有幫上忙。結果是在 INSECTS 這類資料上，池內平均存著 4 到 8 個模型、約 2.7 到 4.7 MB 的記憶體，其中很多再也用不到。</p>
+    <p class="callout">本研究的問題：只改淘汰規則、其他元件完全不動，能不能大幅降低模型池的記憶體，同時不損失、甚至提升準確率？</p>
+  </div>
+</section>
+
+<section id="method">
+  <div class="col stack">
+    <h2><span class="sec">2</span>實驗方法</h2>
+    <h3>2.1 模型池在一次漂移中做的事</h3>
+    <p>下面是每次漂移時模型池的處理順序。我們只改最後一步，前面五步在所有設定中都相同。</p>
+  </div>
+  <div class="wide">
+    <ol class="flow">
+      <li><b>偵測漂移</b>漂移偵測器（主方法為雙 ADWIN）先發出警告、再確認漂移，期間收集警告期資料；主方法 lw1 在這段期間繼續學習。</li>
+      <li><b>凍結存檔</b>把目前的主模型複製一份存進池裡，並量測它的大小（KB）。</li>
+      <li><b>評估候選</b>用警告期資料評估池內所有模型，包括剛存進去的那一個。</li>
+      <li><b>重用＋影子模型</b>分數最高的舊模型複製一份成為主模型；另用警告期資料訓練一個新模型當「影子」。之後每筆資料比較兩者從漂移以來的累積答對數，影子一領先就互換。新規則還會記錄前 500 筆裡重用模型比新模型多答對幾題，這就是「重用價值」。</li>
+      <li><b>合併相似</b>兩個模型預測一致率 ≥ 0.95 時只留一個。</li>
+      <li class="ours"><b>淘汰</b>依淘汰規則更新每個模型的分數，分數 ≤ 0 或超出記憶體預算的模型被移除。</li>
+    </ol>
+  </div>
+  <div class="col stack" style="margin-top:2rem">
+    <h3>2.2 三個淘汰規則</h3>
+    <p>三個算法共用同一個加分機制：模型被重用後，<b>重用價值</b>（重用模型在漂移後 500 筆內比新模型多答對的題數，可以是負的）會加到它的分數上；使用中的模型分數至少維持 15 分，讓新模型有時間證明自己。三者的差別在「扣分」與「淘汰順序」。</p>
+    <div class="algos">
+      <article class="algo">
+        <header><svg class="swatch" viewBox="-7 -7 14 14" aria-hidden="true"><path d="M0,-6 L6,0 L0,6 L-6,0Z" fill="var(--s-freq)"/></svg><h3>Freq：記憶體預算＋重用頻率</h3><span class="tag">freq_b2</span></header>
+        <div class="formula">池總大小 ≤ 2 × 主模型大小；超出時移除 (重用次數+1)/(存活漂移數+2) × max(分數,0) / KB 最小者</div>
+        <p>先設一個硬上限：池內所有模型加起來不能超過目前主模型的 2 倍。超出時，比較每個模型的「重用機率 × 分數 ÷ 大小」，值最小的先丟。分數已經 ≤ 0 的模型最先被丟。閒置模型每次漂移扣 1 分。它同時考慮三件事：常不常被用、用了有沒有幫助、佔多少空間。</p>
+        <p>公式裡的 (重用次數+1)/(存活漂移數+2) 是估計「被重用的機率」。+1、+2 是拉普拉斯平滑：先假設 50%，再隨紀錄增加逐漸接近真實比例，避免剛存進池、還沒機會被重用的模型直接得到 0 分而被丟掉。</p>
+      </article>
+      <article class="algo">
+        <header><svg class="swatch" viewBox="-7 -7 14 14" aria-hidden="true"><circle r="6" fill="var(--s-rent)"/></svg><h3>Rent：記憶體租金</h3><span class="tag">rent_l10</span></header>
+        <div class="formula">閒置模型每次漂移扣分 = λ × KB<sub>i</sub> / 池內平均 KB，λ = 10；分數 ≤ 0 即淘汰</div>
+        <p>沒有硬上限。模型待在池裡、沒被使用時，每次漂移都要付「租金」，越大的模型租金越貴。一個大模型如果重用時賺到的分數付不起租金，就會被淘汰；小模型或常常幫上忙的模型可以留很久。</p>
+      </article>
+      <article class="algo">
+        <header><svg class="swatch" viewBox="-7 -7 14 14" aria-hidden="true"><path d="M0,-6.5 L6,4.5 L-6,4.5Z" fill="var(--s-density)"/></svg><h3>Density：記憶體預算＋每 KB 價值</h3><span class="tag">density_b2</span></header>
+        <div class="formula">池總大小 ≤ 2 × 主模型大小；超出時移除 分數 / KB 最小者</div>
+        <p>和 Freq 用同一個預算，但淘汰順序只看「每 KB 的分數」，沒有重用頻率這一項。它是 Freq 的消融實驗：兩者的差距就是「把重用頻率算進去」帶來的效果。</p>
+      </article>
+    </div>
+
+    <h3 style="margin-top:1.5rem">2.3 對照組</h3>
+    <div class="algos">
+      <article class="algo ctrl">
+        <header><svg class="swatch" viewBox="-7 -7 14 14" aria-hidden="true"><circle r="5" fill="none" stroke="var(--s-ctrl)" stroke-width="2"/></svg><h3>原始淘汰規則：主方法、ECPF 論文</h3><span class="tag">det3_full_dual_adwin_lw1 · ecpf_paper</span></header>
+        <p>主方法 lw1（<span class="mono">det3_full_dual_adwin_lw1</span>：單棵 Hoeffding Tree，含凍結參考模型、leader guard 與警告逾時，warning 期間繼續學習）以及 ECPF 論文的原始設定，各自使用 ECPF 原本的淘汰規則：使用中 +15、閒置 −1、池上限 10 個。三個算法分別裝在這兩個骨幹上，和同骨幹的原始版本比較。</p>
+      </article>
+      <article class="algo ctrl">
+        <header><svg class="swatch" viewBox="-7 -7 14 14" aria-hidden="true"><path d="M-5,-5L5,5M5,-5L-5,5" stroke="var(--s-entry)" stroke-width="2.2"/></svg><h3>無模型池（entry）</h3><span class="tag">entry_f15</span></header>
+        <p>entry 規則在模型第一次閒置時一次扣 15 × KB / 平均 KB。這筆費用加上閒置扣分通常就超過模型的分數，所以存進池的舊模型幾乎都在下一次漂移就被淘汰。實驗中它在每組資料上的池平均都只有 1.00 個模型（就是使用中的那一個），因此等同「不使用模型池」。上一份實驗中 f15 和 f30 兩個參數的結果完全相同，也印證了這一點。</p>
+      </article>
+    </div>
+
+    <h3 style="margin-top:1.5rem">2.4 資料集</h3>
+    <div class="scroll">
+      <table class="plain">
+        <thead><tr><th>資料集</th><th>筆數</th><th>類別</th><th>漂移類型</th></tr></thead>
+        <tbody>
+          <tr><td>INSECTS 突變</td><td class="num">52,848</td><td class="num">6</td><td>5 次突變，<b>無重現</b></td></tr>
+          <tr><td>INSECTS 漸增</td><td class="num">57,018</td><td class="num">6</td><td>整條連續漸增，沒有漂移點，<b>無重現</b></td></tr>
+          <tr><td>INSECTS 漸增＋漸變</td><td class="num">24,150</td><td class="num">6</td><td>1 次漸變過渡，<b>無重現</b></td></tr>
+          <tr><td>INSECTS 漸變＋突變＋重現</td><td class="num">79,986</td><td class="num">6</td><td>混合漂移，<b>有重現</b></td></tr>
+          <tr><td>INSECTS 漸變＋重現</td><td class="num">79,986</td><td class="num">6</td><td>漸變漂移，<b>有重現</b></td></tr>
+          <tr><td>合成：突變（10 條串流）</td><td class="num">各 100,000</td><td class="num">4</td><td>過渡 50 筆，每次換新概念，<b>無重現</b></td></tr>
+          <tr><td>合成：漸變（10 條串流）</td><td class="num">各 100,000</td><td class="num">4</td><td>過渡 1,000 筆，每次換新概念，<b>無重現</b></td></tr>
+          <tr><td>合成：增量（10 條串流）</td><td class="num">各 100,000</td><td class="num">4</td><td>過渡 1,000 筆，每次換新概念，<b>無重現</b></td></tr>
+          <tr><td>合成：重現・突變（3 條串流）</td><td class="num">各 100,000</td><td class="num">4</td><td>兩個概念來回切換，過渡 50 筆，<b>有重現</b></td></tr>
+          <tr><td>合成：重現・漸變（5 條串流）</td><td class="num">各 100,000</td><td class="num">4</td><td>兩個概念來回切換，過渡 1,000 筆，<b>有重現</b></td></tr>
+          <tr><td>合成：重現・增量（2 條串流）</td><td class="num">各 100,000</td><td class="num">4</td><td>兩個概念來回切換，過渡 1,000 筆，<b>有重現</b></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:1.5rem">2.5 評估指標</h3>
+    <ul class="tight">
+      <li><b>準確率</b>：prequential accuracy，每筆資料先預測、再拿來訓練，整條串流的平均答對率。</li>
+      <li><b>池平均記憶體（KB）</b>：池內所有模型大小（deep_sizeof）的總和，對整條串流做時間平均。這是本研究主要要降低的指標。</li>
+      <li><b>池峰值記憶體（KB）</b>：整條串流中池總大小的最大值。</li>
+      <li><b>Regret rate（後悔率）</b>：每次漂移時，若「最近被淘汰的模型」（最近 20 個，不含合併掉的）在警告期資料上的表現勝過池內最好的模型，就記一次「丟錯了」。後悔率等於後悔次數除以可比較的漂移次數，越低代表淘汰得越準。</li>
+    </ul>
+    <p style="font-size:.9rem;color:var(--ink-2)">每個設定在每條串流上跑 1 次。Hoeffding Tree 在相同資料順序下是確定性的，沒有隨機種子。共 10 個設定（3 個算法與 2 個對照組，各在 2 種骨幹上）× 45 條串流 = 450 次 run。合成資料都是 RandomRBF4 生成器產生的多類別串流，依漂移類型分成 6 組，每組取各串流的平均。</p>
+  </div>
+</section>
+
+<section id="results">
+  <div class="col stack">
+    <h2><span class="sec">3</span>實驗結果</h2>
+    <p>下面的切換鈕會同時改變本節所有圖表。預設顯示主方法 lw1 骨幹，切到 ECPF 論文骨幹可以看到同樣的算法裝在另一個系統上的結果。</p>
+  </div>
+  <div class="wide">
+    <div class="controls-bar">
+      <span>骨幹</span>
+      <div class="seg" role="group" aria-label="選擇骨幹">
+        <button type="button" id="bb-lw1" data-bb="lw1" aria-pressed="true">主方法 lw1</button>
+        <button type="button" id="bb-ecpf" data-bb="ecpf" aria-pressed="false">ECPF 論文</button>
+      </div>
+    </div>
+
+    <figure id="fig-pareto">
+      <div class="fig-head"><div class="fig-title"><span class="eyebrow">圖 1</span><h3>準確率 vs 池平均記憶體</h3></div></div>
+      <div class="legend" id="legend-1"></div>
+      <div class="panels" id="pareto-panels"></div>
+      <figcaption>越靠左上越好。虛線是 Pareto 前緣：前緣上的點不會被任何其他設定同時「更省記憶體又更準」地勝過。無池（entry）因為記憶體一定最小，永遠會在前緣上，所以前緣只能看出取捨，不能單獨決定哪個算法最好。結果完全相同的點會左右錯開排列（例如主方法 lw1 骨幹的 INSECTS 漸變＋重現上，Freq 與 Density 的結果一樣）。注意每張圖的縱軸範圍不同，而且只畫出準確率實際分布的區段。</figcaption>
+    </figure>
+
+    <figure id="fig-delta">
+      <div class="fig-head"><div class="fig-title"><span class="eyebrow">圖 2</span><h3>相對原始淘汰規則：記憶體減少多少、準確率變多少</h3></div></div>
+      <div class="legend" id="legend-2"></div>
+      <div class="pair">
+        <div class="panel"><h4>池平均記憶體減少（%）</h4><div class="sub">越往右省越多</div><div id="mem-dots"></div></div>
+        <div class="panel"><h4>準確率變化（百分點）</h4><div class="sub">右邊變好、左邊變差；灰色帶是 ±0.3 點，單次 run 下視為持平</div><div id="acc-dots"></div></div>
+      </div>
+      <figcaption>兩張圖的列順序相同，可以橫著對照。主方法 lw1 骨幹上，三個算法在每組資料都省下至少 36% 記憶體；ECPF 論文骨幹在 INSECTS 漸增上只省 8% 到 21%，因為它的原始規則本來就只存約 2.5 個模型。Rent 的準確率點最集中在零附近；Freq 與 Density 省得更多，但在有重現的合成資料上會掉 2.5 到 4.3 個百分點。</figcaption>
+    </figure>
+
+    <figure id="fig-timeline">
+      <div class="fig-head">
+        <div class="fig-title"><span class="eyebrow">圖 3</span><h3>池記憶體隨時間的變化（主方法 lw1 骨幹）</h3></div>
+      </div>
+      <div class="seg seg-wrap" role="group" aria-label="選擇資料集" id="tl-seg"></div>
+      <div class="legend" id="legend-3"></div>
+      <p class="tl-note" id="tl-note" hidden></p>
+      <div id="timeline"></div>
+      <figcaption>原始規則的池明顯較高，而且起伏很大。Freq 與 Density 被預算壓在主模型 2 倍以內，曲線呈鋸齒狀，每次超出預算就立刻淘汰。Rent 沒有硬上限，但大模型很快付不起租金，整體高度和兩個預算法相近。單一串流的資料集，為了繪圖每段時間取池大小的最大值；合成資料的各組是該組串流在同一時間點的平均，所以看不到單條串流的鋸齒。兩條線完全重合時，後畫的那條改用虛線，讓底下的線露出來。這張圖固定使用主方法 lw1 骨幹。</figcaption>
+    </figure>
+
+    <figure id="fig-regret">
+      <div class="fig-head"><div class="fig-title"><span class="eyebrow">圖 4</span><h3>為什麼還需要模型池：後悔率與準確率</h3></div></div>
+      <div class="legend" id="legend-4"></div>
+      <div class="pair">
+        <div class="panel"><h4>後悔率（%）</h4><div class="sub">淘汰後發現「丟錯了」的漂移比例，越左越好</div><div id="regret-dots"></div></div>
+        <div class="panel"><h4>準確率變化（百分點）</h4><div class="sub">同圖 2 右，加上無池作比較</div><div id="acc-dots-2"></div></div>
+      </div>
+      <figcaption>無池（entry）在 22 組比較中有 19 組後悔率最高、13 組準確率最低（都含平手）。在沒有重現的 6 組資料上，無池和最好的算法平均只差 0.06 點；到了有重現的 5 組資料，平均差距擴大到 2.04 點，最多 4.32 點，因為舊規律回來時，池裡已經沒有可以重用的模型。原始規則的後悔率在部分資料集沒有值，是因為它從未淘汰過模型，沒有可以比較的對象。</figcaption>
+    </figure>
+
+    <figure id="fig-table">
+      <div class="fig-head"><div class="fig-title"><span class="eyebrow">表 1</span><h3>完整數據</h3></div></div>
+      <div class="scroll" style="margin-top:.8rem"><table class="data" id="data-table"></table></div>
+      <figcaption>Δ 欄是相對同骨幹原始淘汰規則的差。數值取自 <span class="mono">report_pool_fade.py</span> 輸出的逐次 run 結果（<span class="mono">pool_runs.csv</span>）；合成資料各組為該組串流的平均，峰值是各串流峰值的平均。</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="discussion">
+  <div class="col stack">
+    <h2><span class="sec">4</span>討論</h2>
+    <h3>為什麼省記憶體反而可能更準</h3>
+    <p>在合成：漸變與合成：增量上，主方法 lw1 骨幹的四種會淘汰模型的設定（包括無池）準確率都比原始規則高（+0.25 到 +0.61 點）。可能的原因是：原始規則留著很多舊模型，漂移時候選太多，警告期資料又只有幾十到幾百筆，比較容易挑到在短期資料上看起來好、長期卻不適合的舊模型。這是推測，我們沒有做實驗證明。</p>
+    <h3>Freq 和 Density 的差別</h3>
+    <p>22 組比較中有 8 組兩者結果完全相同；在主方法 lw1 骨幹上，11 組資料的差距都在 0.03 點以內。差距只出現在 ECPF 論文骨幹，而且方向不一致：INSECTS 漸變＋突變＋重現上 Freq 較好（+1.53 vs +0.88 點），合成：重現・增量上反而是 Density 較好（−3.25 vs −4.08 點）。所以目前沒有證據顯示「加入重用頻率」有幫助。</p>
+    <h3>Rent 是較安全的選擇</h3>
+    <p>Rent 在主方法 lw1 骨幹上最壞掉 1.59 點，在 ECPF 骨幹上最壞掉 2.70 點，都出現在有重現的合成資料，但仍是三者中最小的（Freq 與 Density 在主方法 lw1 骨幹上最壞都掉 3.37 點，在 ECPF 骨幹上最壞都掉 4.31 點）。代價是省得比較少：在合成：重現・漸變上只省 36%，在 ECPF 骨幹的 INSECTS 漸增上只省 8%。如果報告要強調「幾乎不損失準確率」，Rent 是最有說服力的例子；要強調「最省記憶體」，則是 Freq。</p>
+
+    <h3 style="margin-top:.5rem">限制</h3>
+    <ul class="tight limits">
+      <li><b>每條串流只跑 1 次。</b>差距在 0.3 點以內不能說是誰勝出。合成：重現・增量只有 2 條、重現・突變只有 3 條串流，平均容易被單一串流左右。</li>
+      <li><b>和上一份報告的數字不能直接比。</b>上一份的主方法骨幹是 warning 期間不學習的 e10bft（<span class="mono">learn_during_warning = false</span>），這份是 lw1，資料集也不同。</li>
+      <li><b>合成資料不能和文獻比較。</b>它只用來和本次重跑的其他設定互相比較。</li>
+      <li><b>執行時間只能參考。</b>各 run 同時並行的數量不同，所以本文不比較速度。</li>
+      <li><b>超參數只用一組代表值。</b>λ=10、b=2、f=15 沿用上一份報告，沒有針對多類別資料重新挑選。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="conclusion">
+  <div class="col stack">
+    <h2><span class="sec">5</span>發表建議</h2>
+    <ul class="tight">
+      <li><b>主要訊息：</b>只改模型池的淘汰規則，就能把池平均記憶體降低 8–86%。66 組比較中有 37 組準確率損失不超過 0.5 點，部分資料集還會提升（最多 +1.53 點）；有重現的資料上損失明顯較大。</li>
+      <li><b>Freq</b> 適合當作「記憶體預算」的代表：可以直接保證池的大小上限，也最常出現在取捨前緣上。</li>
+      <li><b>Rent</b> 適合當作「穩定」的代表：最壞情況損失最小，有重現的資料上也最穩，不需要設定預算。</li>
+      <li><b>Density</b> 放在 Freq 旁邊當消融實驗，說明淘汰時考慮重用頻率的效果。</li>
+      <li><b>無池（entry）</b>用來回答「那乾脆不要池」：記憶體最小，但後悔率最高、在重現資料上掉得最多，說明要有選擇地淘汰，而不是全部丟掉。</li>
+    </ul>
+  </div>
+</section>
+
+<footer class="col">
+  產生方式：數據取自 <span class="mono">scripts/report_pool_fade.py</span> 對 <span class="mono">outputs/benchmark_poolfade_mc</span> 的輸出 <span class="mono">pool_runs.csv</span> 與各 run 的 <span class="mono">pool_trace.json</span>；合成資料依串流名稱分成 6 組後取平均。算法實作在 <span class="mono">src/ecpf.py</span>（<span class="mono">_fade_models</span>、<span class="mono">_eviction_key</span>、<span class="mono">_enforce_memory_budget</span>）。
+</footer>
+
+<div class="tip" id="tip" hidden></div>
+
+<script>
+const DATA = {"rows":[{"ds":"insects_abrupt_balanced","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":1,"acc_prequential":0.6469308204662428,"kappa_m":0.5734013123299573,"pool_kb_mean":2903.5003933734483,"pool_kb_peak":6498.82,"pool_slots_mean":3.9562518922191945,"regret_rate":null,"num_drifts":14.0,"evictions_total":7.0,"regret_n":0},{"ds":"insects_abrupt_balanced","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":1,"acc_prequential":0.6415001513775356,"kappa_m":0.5668396625437253,"pool_kb_mean":1076.344261466848,"pool_kb_peak":2685.768,"pool_slots_mean":1.7358651226158037,"regret_rate":0.2631578947368421,"num_drifts":22.0,"evictions_total":21.0,"regret_n":1},{"ds":"insects_abrupt_balanced","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":1,"acc_prequential":0.6356153496821072,"kappa_m":0.5597293033677039,"pool_kb_mean":645.508083087345,"pool_kb_peak":1344.044,"pool_slots_mean":1.0,"regret_rate":0.35,"num_drifts":21.0,"evictions_total":21.0,"regret_n":1},{"ds":"insects_abrupt_balanced","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":1,"acc_prequential":0.6392484105358764,"kappa_m":0.5641189784860193,"pool_kb_mean":1062.2322069520128,"pool_kb_peak":2685.768,"pool_slots_mean":1.6807636996669695,"regret_rate":0.2608695652173913,"num_drifts":26.0,"evictions_total":25.0,"regret_n":1},{"ds":"insects_abrupt_balanced","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":1,"acc_prequential":0.6426354828943385,"kappa_m":0.5682114360181989,"pool_kb_mean":3843.3163420564624,"pool_kb_peak":7963.087,"pool_slots_mean":4.774901604601877,"regret_rate":null,"num_drifts":26.0,"evictions_total":18.0,"regret_n":0},{"ds":"insects_abrupt_balanced","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":1,"acc_prequential":0.6393430214956101,"kappa_m":0.5642332929422255,"pool_kb_mean":1475.2717542953374,"pool_kb_peak":3362.347,"pool_slots_mean":2.353485467756585,"regret_rate":0.15789473684210525,"num_drifts":22.0,"evictions_total":21.0,"regret_n":1},{"ds":"insects_abrupt_balanced","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":1,"acc_prequential":0.6393619436875567,"kappa_m":0.5642561558334667,"pool_kb_mean":1117.4261443006358,"pool_kb_peak":2686.541,"pool_slots_mean":1.630506357856494,"regret_rate":0.25,"num_drifts":18.0,"evictions_total":17.0,"regret_n":1},{"ds":"insects_abrupt_balanced","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":1,"acc_prequential":0.6409514078110808,"kappa_m":0.5661766386977297,"pool_kb_mean":619.2519679458067,"pool_kb_peak":1343.271,"pool_slots_mean":1.0,"regret_rate":0.29411764705882354,"num_drifts":18.0,"evictions_total":18.0,"regret_n":1},{"ds":"insects_abrupt_balanced","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":1,"acc_prequential":0.6393619436875567,"kappa_m":0.5642561558334667,"pool_kb_mean":1085.3951557864061,"pool_kb_peak":2686.541,"pool_slots_mean":1.5846768089615502,"regret_rate":0.25,"num_drifts":18.0,"evictions_total":18.0,"regret_n":1},{"ds":"insects_abrupt_balanced","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":1,"acc_prequential":0.6393619436875567,"kappa_m":0.5642561558334667,"pool_kb_mean":1171.252445371632,"pool_kb_peak":2688.088,"pool_slots_mean":1.5826710566151982,"regret_rate":0.25,"num_drifts":18.0,"evictions_total":17.0,"regret_n":1},{"ds":"insects_incremental_abrupt_reoccurring_balanced","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":1,"acc_prequential":0.652739229365139,"kappa_m":0.5832182942200349,"pool_kb_mean":3859.3082750856397,"pool_kb_peak":5219.252,"pool_slots_mean":7.189783212062111,"regret_rate":0.0,"num_drifts":31.0,"evictions_total":22.0,"regret_n":1},{"ds":"insects_incremental_abrupt_reoccurring_balanced","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":1,"acc_prequential":0.6567024229240117,"kappa_m":0.5879749114698998,"pool_kb_mean":1053.9151006426123,"pool_kb_peak":2035.596,"pool_slots_mean":1.869889730702873,"regret_rate":0.375,"num_drifts":42.0,"evictions_total":41.0,"regret_n":1},{"ds":"insects_incremental_abrupt_reoccurring_balanced","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":1,"acc_prequential":0.649101092691221,"kappa_m":0.5788518096152692,"pool_kb_mean":528.616493411347,"pool_kb_peak":674.259,"pool_slots_mean":1.0,"regret_rate":0.42857142857142855,"num_drifts":29.0,"evictions_total":29.0,"regret_n":1},{"ds":"insects_incremental_abrupt_reoccurring_balanced","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":1,"acc_prequential":0.6631785562473432,"kappa_m":0.5957475541684172,"pool_kb_mean":1016.2594137224015,"pool_kb_peak":2035.596,"pool_slots_mean":1.8442852499187359,"regret_rate":0.36585365853658536,"num_drifts":43.0,"evictions_total":42.0,"regret_n":1},{"ds":"insects_incremental_abrupt_reoccurring_balanced","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":1,"acc_prequential":0.6478883804665817,"kappa_m":0.577396314747014,"pool_kb_mean":4340.31098719776,"pool_kb_peak":5906.752,"pool_slots_mean":7.669204610806891,"regret_rate":0.05,"num_drifts":35.0,"evictions_total":26.0,"regret_n":1},{"ds":"insects_incremental_abrupt_reoccurring_balanced","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":1,"acc_prequential":0.6589153101792814,"kappa_m":0.5906308144769221,"pool_kb_mean":1457.458870102267,"pool_kb_peak":2022.776,"pool_slots_mean":2.4941364738829295,"regret_rate":0.3333333333333333,"num_drifts":35.0,"evictions_total":33.0,"regret_n":1},{"ds":"insects_incremental_abrupt_reoccurring_balanced","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":1,"acc_prequential":0.6475008126422124,"kappa_m":0.5769311565932417,"pool_kb_mean":1007.7360371565026,"pool_kb_peak":1348.518,"pool_slots_mean":1.9236616407871376,"regret_rate":0.5151515151515151,"num_drifts":35.0,"evictions_total":34.0,"regret_n":1},{"ds":"insects_incremental_abrupt_reoccurring_balanced","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":1,"acc_prequential":0.6510889405645988,"kappa_m":0.5812376207910689,"pool_kb_mean":485.16719375890807,"pool_kb_peak":674.259,"pool_slots_mean":1.0,"regret_rate":0.7037037037037037,"num_drifts":28.0,"evictions_total":28.0,"regret_n":1},{"ds":"insects_incremental_abrupt_reoccurring_balanced","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":1,"acc_prequential":0.6474758082664466,"kappa_m":0.5769011463897724,"pool_kb_mean":1007.7721787562824,"pool_kb_peak":1348.518,"pool_slots_mean":1.9236616407871376,"regret_rate":0.5454545454545454,"num_drifts":35.0,"evictions_total":34.0,"regret_n":1},{"ds":"insects_incremental_abrupt_reoccurring_balanced","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":1,"acc_prequential":0.6520266046558147,"kappa_m":0.5823630034211632,"pool_kb_mean":1328.0475497462057,"pool_kb_peak":2454.965,"pool_slots_mean":2.18283199559923,"regret_rate":0.5,"num_drifts":26.0,"evictions_total":24.0,"regret_n":1},{"ds":"insects_incremental_balanced","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":1,"acc_prequential":0.5671191553544495,"kappa_m":0.4381643941635746,"pool_kb_mean":2889.0835077694765,"pool_kb_peak":5385.125,"pool_slots_mean":3.9861622645480375,"regret_rate":null,"num_drifts":5.0,"evictions_total":0.0,"regret_n":0},{"ds":"insects_incremental_balanced","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":1,"acc_prequential":0.5447402574625557,"kappa_m":0.4091188454622021,"pool_kb_mean":1315.1224095724156,"pool_kb_peak":2017.529,"pool_slots_mean":1.9471219614858466,"regret_rate":0.0,"num_drifts":6.0,"evictions_total":5.0,"regret_n":1},{"ds":"insects_incremental_balanced","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":1,"acc_prequential":0.5447402574625557,"kappa_m":0.4091188454622021,"pool_kb_mean":676.5169063453646,"pool_kb_peak":1343.271,"pool_slots_mean":1.0,"regret_rate":0.0,"num_drifts":6.0,"evictions_total":6.0,"regret_n":1},{"ds":"insects_incremental_balanced","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":1,"acc_prequential":0.5447402574625557,"kappa_m":0.4091188454622021,"pool_kb_mean":1315.1224095724156,"pool_kb_peak":2017.529,"pool_slots_mean":1.9471219614858466,"regret_rate":0.0,"num_drifts":6.0,"evictions_total":5.0,"regret_n":1},{"ds":"insects_incremental_balanced","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":1,"acc_prequential":0.54468764249886,"kappa_m":0.409050556554597,"pool_kb_mean":1665.5212099512432,"pool_kb_peak":2697.035,"pool_slots_mean":2.471307306464625,"regret_rate":null,"num_drifts":7.0,"evictions_total":6.0,"regret_n":0},{"ds":"insects_incremental_balanced","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":1,"acc_prequential":0.5447402574625557,"kappa_m":0.4091188454622021,"pool_kb_mean":1530.64053395419,"pool_kb_peak":2686.541,"pool_slots_mean":1.9471219614858466,"regret_rate":0.0,"num_drifts":6.0,"evictions_total":5.0,"regret_n":1},{"ds":"insects_incremental_balanced","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":1,"acc_prequential":0.5670490020695219,"kappa_m":0.4380733422867678,"pool_kb_mean":1327.1025112596024,"pool_kb_peak":2018.304,"pool_slots_mean":1.9678873338244063,"regret_rate":0.3333333333333333,"num_drifts":5.0,"evictions_total":4.0,"regret_n":1},{"ds":"insects_incremental_balanced","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":1,"acc_prequential":0.5670139254270581,"kappa_m":0.4380278163483644,"pool_kb_mean":674.4957978533097,"pool_kb_peak":1344.045,"pool_slots_mean":1.0,"regret_rate":0.5,"num_drifts":5.0,"evictions_total":5.0,"regret_n":1},{"ds":"insects_incremental_balanced","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":1,"acc_prequential":0.5670490020695219,"kappa_m":0.4380733422867678,"pool_kb_mean":1327.1025112596024,"pool_kb_peak":2018.304,"pool_slots_mean":1.9678873338244063,"regret_rate":0.3333333333333333,"num_drifts":5.0,"evictions_total":4.0,"regret_n":1},{"ds":"insects_incremental_balanced","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":1,"acc_prequential":0.5671191553544495,"kappa_m":0.4381643941635746,"pool_kb_mean":1485.014863253709,"pool_kb_peak":2688.09,"pool_slots_mean":1.9678873338244063,"regret_rate":0.0,"num_drifts":5.0,"evictions_total":4.0,"regret_n":1},{"ds":"insects_incremental_gradual_balanced","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":1,"acc_prequential":0.6721325051759834,"kappa_m":0.6048705025200858,"pool_kb_mean":2651.188812256729,"pool_kb_peak":3810.584,"pool_slots_mean":4.846832298136646,"regret_rate":null,"num_drifts":14.0,"evictions_total":9.0,"regret_n":0},{"ds":"insects_incremental_gradual_balanced","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":1,"acc_prequential":0.6616977225672878,"kappa_m":0.5922950247018315,"pool_kb_mean":1055.4608839337473,"pool_kb_peak":1348.518,"pool_slots_mean":1.8215320910973085,"regret_rate":0.4117647058823529,"num_drifts":19.0,"evictions_total":19.0,"regret_n":1},{"ds":"insects_incremental_gradual_balanced","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":1,"acc_prequential":0.6621946169772257,"kappa_m":0.5928938569788912,"pool_kb_mean":575.0354922981367,"pool_kb_peak":674.259,"pool_slots_mean":1.0,"regret_rate":0.2,"num_drifts":11.0,"evictions_total":11.0,"regret_n":1},{"ds":"insects_incremental_gradual_balanced","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":1,"acc_prequential":0.6616977225672878,"kappa_m":0.5922950247018315,"pool_kb_mean":1055.4608839337473,"pool_kb_peak":1348.518,"pool_slots_mean":1.8215320910973085,"regret_rate":0.4117647058823529,"num_drifts":19.0,"evictions_total":19.0,"regret_n":1},{"ds":"insects_incremental_gradual_balanced","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":1,"acc_prequential":0.6491097308488613,"kappa_m":0.5771246070163182,"pool_kb_mean":4869.868626293996,"pool_kb_peak":6169.486,"pool_slots_mean":8.116521739130436,"regret_rate":0.0,"num_drifts":15.0,"evictions_total":7.0,"regret_n":1},{"ds":"insects_incremental_gradual_balanced","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":1,"acc_prequential":0.6542857142857142,"kappa_m":0.5833624432356904,"pool_kb_mean":1603.3138428571428,"pool_kb_peak":2695.488,"pool_slots_mean":2.8086128364389236,"regret_rate":0.25,"num_drifts":14.0,"evictions_total":12.0,"regret_n":1},{"ds":"insects_incremental_gradual_balanced","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":1,"acc_prequential":0.6617805383022775,"kappa_m":0.5923948300813414,"pool_kb_mean":1081.9617648033127,"pool_kb_peak":1348.518,"pool_slots_mean":1.9732091097308488,"regret_rate":0.4444444444444444,"num_drifts":11.0,"evictions_total":10.0,"regret_n":1},{"ds":"insects_incremental_gradual_balanced","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":1,"acc_prequential":0.6599171842650103,"kappa_m":0.5901492090423675,"pool_kb_mean":582.7465902277434,"pool_kb_peak":674.259,"pool_slots_mean":1.0,"regret_rate":0.4444444444444444,"num_drifts":10.0,"evictions_total":10.0,"regret_n":1},{"ds":"insects_incremental_gradual_balanced","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":1,"acc_prequential":0.6617805383022775,"kappa_m":0.5923948300813414,"pool_kb_mean":1047.249961573499,"pool_kb_peak":1348.518,"pool_slots_mean":1.9732091097308488,"regret_rate":0.4444444444444444,"num_drifts":11.0,"evictions_total":10.0,"regret_n":1},{"ds":"insects_incremental_gradual_balanced","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":1,"acc_prequential":0.6626501035196687,"kappa_m":0.5934427865661959,"pool_kb_mean":1516.7713751966876,"pool_kb_peak":2579.551,"pool_slots_mean":2.9327950310559006,"regret_rate":0.25,"num_drifts":10.0,"evictions_total":9.0,"regret_n":1},{"ds":"insects_incremental_reoccurring_balanced","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":1,"acc_prequential":0.6799689945740505,"kappa_m":0.6159109323890406,"pool_kb_mean":4650.308615657739,"pool_kb_peak":6722.248,"pool_slots_mean":7.890218288200435,"regret_rate":0.0,"num_drifts":30.0,"evictions_total":21.0,"regret_n":1},{"ds":"insects_incremental_reoccurring_balanced","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":1,"acc_prequential":0.6660665616482885,"kappa_m":0.5992257599855956,"pool_kb_mean":1033.7077330032757,"pool_kb_peak":1354.748,"pool_slots_mean":1.9551046433125796,"regret_rate":0.2777777777777778,"num_drifts":38.0,"evictions_total":37.0,"regret_n":1},{"ds":"insects_incremental_reoccurring_balanced","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":1,"acc_prequential":0.661865826519641,"kappa_m":0.5941841971011014,"pool_kb_mean":531.62136462631,"pool_kb_peak":1141.758,"pool_slots_mean":1.0,"regret_rate":0.5806451612903226,"num_drifts":32.0,"evictions_total":32.0,"regret_n":1},{"ds":"insects_incremental_reoccurring_balanced","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":1,"acc_prequential":0.6660665616482885,"kappa_m":0.5992257599855956,"pool_kb_mean":1033.7077330032757,"pool_kb_peak":1354.748,"pool_slots_mean":1.9551046433125796,"regret_rate":0.2777777777777778,"num_drifts":38.0,"evictions_total":37.0,"regret_n":1},{"ds":"insects_incremental_reoccurring_balanced","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":1,"acc_prequential":0.6778811291976096,"kappa_m":0.6134051555982354,"pool_kb_mean":4604.1033893931435,"pool_kb_peak":6630.061,"pool_slots_mean":8.171292476183332,"regret_rate":0.10714285714285714,"num_drifts":46.0,"evictions_total":37.0,"regret_n":1},{"ds":"insects_incremental_reoccurring_balanced","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":1,"acc_prequential":0.6736928962568449,"kappa_m":0.6083785973651832,"pool_kb_mean":1265.4875208911558,"pool_kb_peak":2253.918,"pool_slots_mean":2.2351536518890804,"regret_rate":0.3611111111111111,"num_drifts":38.0,"evictions_total":37.0,"regret_n":1},{"ds":"insects_incremental_reoccurring_balanced","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":1,"acc_prequential":0.681256719925987,"kappa_m":0.6174564114875611,"pool_kb_mean":1012.1195623234063,"pool_kb_peak":2220.666,"pool_slots_mean":1.824131723051534,"regret_rate":0.48148148148148145,"num_drifts":29.0,"evictions_total":28.0,"regret_n":1},{"ds":"insects_incremental_reoccurring_balanced","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":1,"acc_prequential":0.6660290550846398,"kappa_m":0.5991807460312697,"pool_kb_mean":521.5571705923537,"pool_kb_peak":1110.333,"pool_slots_mean":1.0,"regret_rate":0.52,"num_drifts":26.0,"evictions_total":26.0,"regret_n":1},{"ds":"insects_incremental_reoccurring_balanced","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":1,"acc_prequential":0.681256719925987,"kappa_m":0.6174564114875611,"pool_kb_mean":1012.1195623234063,"pool_kb_peak":2220.666,"pool_slots_mean":1.824131723051534,"regret_rate":0.48148148148148145,"num_drifts":29.0,"evictions_total":28.0,"regret_n":1},{"ds":"insects_incremental_reoccurring_balanced","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":1,"acc_prequential":0.6744680319055835,"kappa_m":0.6093088857545839,"pool_kb_mean":1398.052131648038,"pool_kb_peak":2452.541,"pool_slots_mean":2.469494661565774,"regret_rate":0.41935483870967744,"num_drifts":33.0,"evictions_total":32.0,"regret_n":1},{"ds":"syn_gradual","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":10,"acc_prequential":0.6094229999999999,"kappa_m":0.46284766898171403,"pool_kb_mean":1405.842264898,"pool_kb_peak":3009.764,"pool_slots_mean":4.865109,"regret_rate":0.0,"num_drifts":8.8,"evictions_total":1.9,"regret_n":1},{"ds":"syn_incremental","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":10,"acc_prequential":0.624765,"kappa_m":0.47438350887120545,"pool_kb_mean":1436.3991022110001,"pool_kb_peak":3161.2772999999997,"pool_slots_mean":4.6176770000000005,"regret_rate":null,"num_drifts":8.5,"evictions_total":2.1,"regret_n":0},{"ds":"syn_recurring_gradual","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":5,"acc_prequential":0.6642239999999999,"kappa_m":0.528095178303647,"pool_kb_mean":1441.0362280099998,"pool_kb_peak":3037.2244,"pool_slots_mean":3.4085500000000004,"regret_rate":null,"num_drifts":6.8,"evictions_total":3.0,"regret_n":0},{"ds":"syn_recurring_incremental","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":2,"acc_prequential":0.6485,"kappa_m":0.504268718690188,"pool_kb_mean":1904.3345225599999,"pool_kb_peak":5927.356,"pool_slots_mean":4.06093,"regret_rate":null,"num_drifts":10.0,"evictions_total":3.5,"regret_n":0},{"ds":"syn_recurring_sudden","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":3,"acc_prequential":0.6667166666666667,"kappa_m":0.5188729083694501,"pool_kb_mean":1323.1038855733334,"pool_kb_peak":2812.717666666667,"pool_slots_mean":3.4905266666666663,"regret_rate":null,"num_drifts":8.0,"evictions_total":5.0,"regret_n":0},{"ds":"syn_sudden","preset":"det3_full_dual_adwin_lw1","bb":"lw1","m":"control","n_streams":10,"acc_prequential":0.625332,"kappa_m":0.4792550987923157,"pool_kb_mean":1123.590586979,"pool_kb_peak":2283.5896,"pool_slots_mean":4.200559,"regret_rate":null,"num_drifts":8.8,"evictions_total":3.6,"regret_n":0},{"ds":"syn_gradual","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":10,"acc_prequential":0.592765,"kappa_m":0.4397308296680856,"pool_kb_mean":305.907279716,"pool_kb_peak":633.2185999999999,"pool_slots_mean":1.881274,"regret_rate":0.14250250738253833,"num_drifts":20.0,"evictions_total":19.0,"regret_n":10},{"ds":"syn_incremental","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":10,"acc_prequential":0.60978,"kappa_m":0.4531943570526905,"pool_kb_mean":318.78777391999995,"pool_kb_peak":804.0731000000001,"pool_slots_mean":1.883937,"regret_rate":0.14592879256965946,"num_drifts":19.3,"evictions_total":18.4,"regret_n":10},{"ds":"syn_recurring_gradual","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":5,"acc_prequential":0.597696,"kappa_m":0.43460826474682757,"pool_kb_mean":326.65179306399995,"pool_kb_peak":702.8799999999999,"pool_slots_mean":1.8646340000000001,"regret_rate":0.3984981684981685,"num_drifts":18.0,"evictions_total":17.0,"regret_n":5},{"ds":"syn_recurring_incremental","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":2,"acc_prequential":0.5874699999999999,"kappa_m":0.41793648493816615,"pool_kb_mean":352.68129202500006,"pool_kb_peak":968.5830000000001,"pool_slots_mean":1.84825,"regret_rate":0.45518207282913165,"num_drifts":21.5,"evictions_total":20.5,"regret_n":2},{"ds":"syn_recurring_sudden","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":3,"acc_prequential":0.6267733333333333,"kappa_m":0.4619253798962884,"pool_kb_mean":548.9164322833333,"pool_kb_peak":1449.9276666666665,"pool_slots_mean":1.8179566666666667,"regret_rate":0.4375,"num_drifts":16.333333333333332,"evictions_total":15.333333333333334,"regret_n":3},{"ds":"syn_sudden","preset":"ecpf_density_b2","bb":"ecpf","m":"density","n_streams":10,"acc_prequential":0.6183780000000001,"kappa_m":0.46955641973018747,"pool_kb_mean":418.27382145600006,"pool_kb_peak":1145.6322,"pool_slots_mean":1.918938,"regret_rate":0.17202380952380952,"num_drifts":16.7,"evictions_total":15.7,"regret_n":10},{"ds":"syn_gradual","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":10,"acc_prequential":0.59986,"kappa_m":0.4495594638596458,"pool_kb_mean":185.645323677,"pool_kb_peak":484.2972,"pool_slots_mean":1.0,"regret_rate":0.24316597653554176,"num_drifts":19.2,"evictions_total":19.2,"regret_n":10},{"ds":"syn_incremental","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":10,"acc_prequential":0.6125700000000001,"kappa_m":0.4571311620805501,"pool_kb_mean":184.39527881599992,"pool_kb_peak":484.2943,"pool_slots_mean":1.0,"regret_rate":0.1810150375939849,"num_drifts":17.8,"evictions_total":17.8,"regret_n":10},{"ds":"syn_recurring_gradual","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":5,"acc_prequential":0.621422,"kappa_m":0.4679950335310531,"pool_kb_mean":336.37825839,"pool_kb_peak":963.9502,"pool_slots_mean":1.0,"regret_rate":0.4628054298642533,"num_drifts":16.4,"evictions_total":16.4,"regret_n":5},{"ds":"syn_recurring_incremental","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":2,"acc_prequential":0.579375,"kappa_m":0.40641445615753846,"pool_kb_mean":175.89553124999992,"pool_kb_peak":452.5945,"pool_slots_mean":1.0,"regret_rate":0.5777777777777777,"num_drifts":20.0,"evictions_total":20.0,"regret_n":2},{"ds":"syn_recurring_sudden","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":3,"acc_prequential":0.6069399999999999,"kappa_m":0.43233768806139244,"pool_kb_mean":239.81365486999997,"pool_kb_peak":679.3596666666666,"pool_slots_mean":1.0,"regret_rate":0.6120328473269651,"num_drifts":17.0,"evictions_total":17.0,"regret_n":3},{"ds":"syn_sudden","preset":"ecpf_entry_f15","bb":"ecpf","m":"entry","n_streams":10,"acc_prequential":0.621439,"kappa_m":0.473760530350523,"pool_kb_mean":207.33378648500002,"pool_kb_peak":645.5853000000001,"pool_slots_mean":1.0,"regret_rate":0.21293490135595397,"num_drifts":16.1,"evictions_total":16.1,"regret_n":10},{"ds":"syn_gradual","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":10,"acc_prequential":0.597625,"kappa_m":0.44649664798421956,"pool_kb_mean":324.879670852,"pool_kb_peak":784.0043,"pool_slots_mean":1.869082,"regret_rate":0.15691255210218058,"num_drifts":19.8,"evictions_total":18.8,"regret_n":10},{"ds":"syn_incremental","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":10,"acc_prequential":0.6099460000000001,"kappa_m":0.4534265476168017,"pool_kb_mean":318.115858426,"pool_kb_peak":817.7973000000001,"pool_slots_mean":1.85609,"regret_rate":0.15605951152390782,"num_drifts":19.4,"evictions_total":18.4,"regret_n":10},{"ds":"syn_recurring_gradual","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":5,"acc_prequential":0.597696,"kappa_m":0.43460826474682757,"pool_kb_mean":322.51492382399994,"pool_kb_peak":757.7099999999998,"pool_slots_mean":1.8334020000000002,"regret_rate":0.3984981684981685,"num_drifts":18.0,"evictions_total":17.0,"regret_n":5},{"ds":"syn_recurring_incremental","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":2,"acc_prequential":0.5791850000000001,"kappa_m":0.40638831996039826,"pool_kb_mean":338.07668929,"pool_kb_peak":831.5215000000001,"pool_slots_mean":1.91817,"regret_rate":0.5015479876160991,"num_drifts":20.5,"evictions_total":19.5,"regret_n":2},{"ds":"syn_recurring_sudden","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":3,"acc_prequential":0.63311,"kappa_m":0.47078909043855544,"pool_kb_mean":548.5209853333332,"pool_kb_peak":1379.763,"pool_slots_mean":1.8457133333333333,"regret_rate":0.3178418803418803,"num_drifts":15.666666666666666,"evictions_total":15.0,"regret_n":3},{"ds":"syn_sudden","preset":"ecpf_freq_b2","bb":"ecpf","m":"freq","n_streams":10,"acc_prequential":0.617821,"kappa_m":0.468796953674366,"pool_kb_mean":416.96265943299994,"pool_kb_peak":1145.6322,"pool_slots_mean":1.915994,"regret_rate":0.17257326007326007,"num_drifts":16.6,"evictions_total":15.6,"regret_n":10},{"ds":"syn_gradual","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":10,"acc_prequential":0.5942879999999999,"kappa_m":0.4418563880362544,"pool_kb_mean":1282.269275161,"pool_kb_peak":2346.286,"pool_slots_mean":6.618188999999999,"regret_rate":0.025974025974025976,"num_drifts":21.0,"evictions_total":12.5,"regret_n":7},{"ds":"syn_incremental","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":10,"acc_prequential":0.608596,"kappa_m":0.45163940115326195,"pool_kb_mean":1269.305450698,"pool_kb_peak":2499.7601000000004,"pool_slots_mean":6.253524,"regret_rate":0.017857142857142856,"num_drifts":21.0,"evictions_total":12.6,"regret_n":7},{"ds":"syn_recurring_gradual","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":5,"acc_prequential":0.640778,"kappa_m":0.49495332407983605,"pool_kb_mean":1833.7784502660002,"pool_kb_peak":3905.9888,"pool_slots_mean":5.861022,"regret_rate":0.25,"num_drifts":16.2,"evictions_total":8.4,"regret_n":1},{"ds":"syn_recurring_incremental","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":2,"acc_prequential":0.62001,"kappa_m":0.46410884814629005,"pool_kb_mean":2381.6452863750005,"pool_kb_peak":4705.5485,"pool_slots_mean":6.93576,"regret_rate":0.07142857142857142,"num_drifts":17.0,"evictions_total":9.0,"regret_n":2},{"ds":"syn_recurring_sudden","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":3,"acc_prequential":0.6630866666666666,"kappa_m":0.5145669577102389,"pool_kb_mean":1643.9967754966667,"pool_kb_peak":3823.987333333333,"pool_slots_mean":4.261646666666667,"regret_rate":null,"num_drifts":14.333333333333334,"evictions_total":9.666666666666666,"regret_n":0},{"ds":"syn_sudden","preset":"ecpf_paper","bb":"ecpf","m":"control","n_streams":10,"acc_prequential":0.6163579999999999,"kappa_m":0.4665792736356278,"pool_kb_mean":1501.5639397999998,"pool_kb_peak":2996.4260999999997,"pool_slots_mean":5.83294,"regret_rate":0.0,"num_drifts":17.5,"evictions_total":9.9,"regret_n":5},{"ds":"syn_gradual","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":10,"acc_prequential":0.592581,"kappa_m":0.4395209919109481,"pool_kb_mean":514.78308346,"pool_kb_peak":1360.9339,"pool_slots_mean":2.631817,"regret_rate":0.09015860730257015,"num_drifts":20.0,"evictions_total":18.3,"regret_n":10},{"ds":"syn_incremental","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":10,"acc_prequential":0.609156,"kappa_m":0.4523546055595064,"pool_kb_mean":509.216654218,"pool_kb_peak":1445.5725999999997,"pool_slots_mean":2.644966,"regret_rate":0.09738247132983975,"num_drifts":20.4,"evictions_total":18.2,"regret_n":10},{"ds":"syn_recurring_gradual","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":5,"acc_prequential":0.613758,"kappa_m":0.4571395715704127,"pool_kb_mean":805.1988554239999,"pool_kb_peak":2158.1438000000003,"pool_slots_mean":2.762556,"regret_rate":0.29979143663354185,"num_drifts":17.0,"evictions_total":14.2,"regret_n":5},{"ds":"syn_recurring_incremental","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":2,"acc_prequential":0.6141449999999999,"kappa_m":0.455924704938486,"pool_kb_mean":958.392577685,"pool_kb_peak":2012.3905,"pool_slots_mean":3.499575,"regret_rate":0.3584558823529412,"num_drifts":19.0,"evictions_total":17.5,"regret_n":2},{"ds":"syn_recurring_sudden","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":3,"acc_prequential":0.6446966666666668,"kappa_m":0.48728529385395153,"pool_kb_mean":1047.6239826466665,"pool_kb_peak":2118.345,"pool_slots_mean":2.8652833333333336,"regret_rate":0.22979797979797978,"num_drifts":13.666666666666666,"evictions_total":10.666666666666666,"regret_n":3},{"ds":"syn_sudden","preset":"ecpf_rent_l10","bb":"ecpf","m":"rent","n_streams":10,"acc_prequential":0.615122,"kappa_m":0.46502606878957015,"pool_kb_mean":696.609521649,"pool_kb_peak":1968.5099999999998,"pool_slots_mean":2.6440340000000004,"regret_rate":0.1639075630252101,"num_drifts":17.3,"evictions_total":15.5,"regret_n":10},{"ds":"syn_gradual","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":10,"acc_prequential":0.613643,"kappa_m":0.4685769519874322,"pool_kb_mean":520.6951983069999,"pool_kb_peak":1527.3694,"pool_slots_mean":1.895892,"regret_rate":0.10928571428571428,"num_drifts":8.7,"evictions_total":7.7,"regret_n":10},{"ds":"syn_incremental","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":10,"acc_prequential":0.629621,"kappa_m":0.48108739126641886,"pool_kb_mean":490.85060098899993,"pool_kb_peak":1480.9424999999999,"pool_slots_mean":1.875086,"regret_rate":0.2195238095238095,"num_drifts":8.3,"evictions_total":7.3,"regret_n":10},{"ds":"syn_recurring_gradual","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":5,"acc_prequential":0.638814,"kappa_m":0.4923930032177661,"pool_kb_mean":630.181570002,"pool_kb_peak":1352.3218000000002,"pool_slots_mean":1.8355139999999999,"regret_rate":0.3896825396825397,"num_drifts":7.6,"evictions_total":6.6,"regret_n":5},{"ds":"syn_recurring_incremental","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":2,"acc_prequential":0.61477,"kappa_m":0.4567263189825578,"pool_kb_mean":661.6311998449999,"pool_kb_peak":1242.706,"pool_slots_mean":1.739385,"regret_rate":0.5714285714285714,"num_drifts":9.0,"evictions_total":8.5,"regret_n":2},{"ds":"syn_recurring_sudden","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":3,"acc_prequential":0.64168,"kappa_m":0.4822360190694209,"pool_kb_mean":537.6534853766667,"pool_kb_peak":1059.9483333333335,"pool_slots_mean":1.77834,"regret_rate":0.5899470899470899,"num_drifts":8.666666666666666,"evictions_total":8.0,"regret_n":3},{"ds":"syn_sudden","preset":"lw1_density_b2","bb":"lw1","m":"density","n_streams":10,"acc_prequential":0.62518,"kappa_m":0.4789603207790428,"pool_kb_mean":405.42954774,"pool_kb_peak":1170.9096000000002,"pool_slots_mean":1.784584,"regret_rate":0.2914285714285714,"num_drifts":8.6,"evictions_total":8.0,"regret_n":10},{"ds":"syn_gradual","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":10,"acc_prequential":0.613291,"kappa_m":0.46816206333798294,"pool_kb_mean":241.707372037,"pool_kb_peak":922.8774999999999,"pool_slots_mean":1.0,"regret_rate":0.11073232323232322,"num_drifts":8.6,"evictions_total":8.6,"regret_n":10},{"ds":"syn_incremental","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":10,"acc_prequential":0.627277,"kappa_m":0.4777801078758956,"pool_kb_mean":247.543023948,"pool_kb_peak":865.9434000000001,"pool_slots_mean":1.0,"regret_rate":0.15833333333333333,"num_drifts":8.5,"evictions_total":8.5,"regret_n":10},{"ds":"syn_recurring_gradual","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":5,"acc_prequential":0.6216100000000001,"kappa_m":0.4681279163309731,"pool_kb_mean":289.85530601,"pool_kb_peak":772.1194,"pool_slots_mean":1.0,"regret_rate":0.635,"num_drifts":6.8,"evictions_total":6.8,"regret_n":5},{"ds":"syn_recurring_incremental","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":2,"acc_prequential":0.6151249999999999,"kappa_m":0.45738265201251155,"pool_kb_mean":463.654191675,"pool_kb_peak":1153.773,"pool_slots_mean":1.0,"regret_rate":0.5763888888888888,"num_drifts":9.5,"evictions_total":9.5,"regret_n":2},{"ds":"syn_recurring_sudden","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":3,"acc_prequential":0.61712,"kappa_m":0.44683949649286014,"pool_kb_mean":321.60557231,"pool_kb_peak":918.3223333333332,"pool_slots_mean":1.0,"regret_rate":0.6833333333333332,"num_drifts":8.0,"evictions_total":8.0,"regret_n":3},{"ds":"syn_sudden","preset":"lw1_entry_f15","bb":"lw1","m":"entry","n_streams":10,"acc_prequential":0.623902,"kappa_m":0.4772310404256725,"pool_kb_mean":200.52941423,"pool_kb_peak":703.5953999999999,"pool_slots_mean":1.0,"regret_rate":0.3206349206349206,"num_drifts":8.3,"evictions_total":8.3,"regret_n":10},{"ds":"syn_gradual","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":10,"acc_prequential":0.6133710000000001,"kappa_m":0.46820946387675344,"pool_kb_mean":515.9937203069999,"pool_kb_peak":1486.2522999999997,"pool_slots_mean":1.8958920000000004,"regret_rate":0.10928571428571428,"num_drifts":8.7,"evictions_total":7.7,"regret_n":10},{"ds":"syn_incremental","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":10,"acc_prequential":0.629621,"kappa_m":0.48108739126641886,"pool_kb_mean":488.5104521889999,"pool_kb_peak":1480.9424999999999,"pool_slots_mean":1.858542,"regret_rate":0.2195238095238095,"num_drifts":8.3,"evictions_total":7.3,"regret_n":10},{"ds":"syn_recurring_gradual","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":5,"acc_prequential":0.638814,"kappa_m":0.4923930032177661,"pool_kb_mean":630.181570002,"pool_kb_peak":1352.3218000000002,"pool_slots_mean":1.8355139999999999,"regret_rate":0.3896825396825397,"num_drifts":7.6,"evictions_total":6.6,"regret_n":5},{"ds":"syn_recurring_incremental","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":2,"acc_prequential":0.61477,"kappa_m":0.4567263189825578,"pool_kb_mean":661.6311998449999,"pool_kb_peak":1242.706,"pool_slots_mean":1.739385,"regret_rate":0.5714285714285714,"num_drifts":9.0,"evictions_total":8.5,"regret_n":2},{"ds":"syn_recurring_sudden","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":3,"acc_prequential":0.64168,"kappa_m":0.4822360190694209,"pool_kb_mean":537.6534853766667,"pool_kb_peak":1059.9483333333335,"pool_slots_mean":1.77834,"regret_rate":0.5899470899470899,"num_drifts":8.666666666666666,"evictions_total":8.0,"regret_n":3},{"ds":"syn_sudden","preset":"lw1_freq_b2","bb":"lw1","m":"freq","n_streams":10,"acc_prequential":0.625244,"kappa_m":0.47904897448933903,"pool_kb_mean":405.29997749300003,"pool_kb_peak":1195.1157,"pool_slots_mean":1.7743570000000002,"regret_rate":0.2914285714285714,"num_drifts":8.6,"evictions_total":8.1,"regret_n":10},{"ds":"syn_gradual","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":10,"acc_prequential":0.615152,"kappa_m":0.4706269044943613,"pool_kb_mean":637.0106338739998,"pool_kb_peak":1813.369,"pool_slots_mean":2.086189,"regret_rate":0.12357142857142858,"num_drifts":8.7,"evictions_total":7.4,"regret_n":10},{"ds":"syn_incremental","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":10,"acc_prequential":0.63086,"kappa_m":0.4828500839565585,"pool_kb_mean":692.4250809409999,"pool_kb_peak":1814.7123,"pool_slots_mean":2.235635,"regret_rate":0.11357142857142857,"num_drifts":8.4,"evictions_total":6.8,"regret_n":10},{"ds":"syn_recurring_gradual","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":5,"acc_prequential":0.657608,"kappa_m":0.5186824520376918,"pool_kb_mean":929.258408436,"pool_kb_peak":1820.2002,"pool_slots_mean":2.055968,"regret_rate":0.20857142857142855,"num_drifts":6.8,"evictions_total":5.6,"regret_n":5},{"ds":"syn_recurring_incremental","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":2,"acc_prequential":0.63261,"kappa_m":0.4818722227838934,"pool_kb_mean":954.5733453100001,"pool_kb_peak":1998.8084999999999,"pool_slots_mean":2.0376250000000002,"regret_rate":0.2976190476190476,"num_drifts":8.5,"evictions_total":7.0,"regret_n":2},{"ds":"syn_recurring_sudden","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":3,"acc_prequential":0.6603366666666667,"kappa_m":0.5083338809605479,"pool_kb_mean":678.2650486699999,"pool_kb_peak":1382.8273333333334,"pool_slots_mean":2.0263,"regret_rate":0.2804232804232804,"num_drifts":8.666666666666666,"evictions_total":7.666666666666667,"regret_n":3},{"ds":"syn_sudden","preset":"lw1_rent_l10","bb":"lw1","m":"rent","n_streams":10,"acc_prequential":0.6266070000000001,"kappa_m":0.48095914209097457,"pool_kb_mean":488.1123577369999,"pool_kb_peak":1388.7907,"pool_slots_mean":1.964769,"regret_rate":0.2780952380952381,"num_drifts":8.7,"evictions_total":7.7,"regret_n":10}],"tl":{"insects_abrupt_balanced":{"det3_full_dual_adwin_lw1":[[0,674.3],[13223,1348.5],[14375,1906.1],[15111,2462.8],[16103,2579.6],[17351,2579.6],[19591,1905.3],[19679,1905.3],[28186,3919.1],[33421,3923.6],[38528,4597.1],[38720,5267.6],[38992,4597.9],[43328,6494.3],[43619,6494.3],[43680,6494.3],[47123,6498.8],[49239,6277.4],[52102,6160.7],[52172,5743.3]],"lw1_entry_f15":[[0,674.3],[13223,674.3],[14375,557.5],[14557,557.5],[15065,674.3],[16167,1018.2],[17351,673.5],[19591,1122.5],[19630,1123.3],[19911,1227.5],[20116,674.3],[23111,1343.3],[27591,1343.3],[27770,1343.3],[28001,674.3],[28157,674.3],[33351,674.3],[33607,674.3],[38458,674.3],[38714,674.3],[38887,674.2],[40538,674.3],[40564,674.3],[41051,674.3],[41101,674.3],[41237,674.3],[41514,674.3],[43354,1226.7],[43440,557.5],[43635,1343.3],[43962,674.3],[52090,674.3]],"lw1_rent_l10":[[0,674.3],[13223,1348.5],[14375,1231.8],[15111,1231.0],[16103,1347.0],[17351,673.5],[19591,2245.0],[19630,2245.8],[19911,2245.0],[20116,1796.8],[23111,2465.8],[27591,2686.5],[27770,2686.5],[28001,2686.5],[33351,1348.5],[33607,1348.5],[38458,674.3],[38714,1348.5],[38887,1348.5],[40538,674.3],[40591,674.3],[41534,674.3],[46874,2688.1],[49530,1386.1],[49705,1490.3],[51150,1593.8],[51258,1145.9],[52090,905.7]],"lw1_freq_b2":[[0,674.3],[13223,1348.5],[14375,1231.8],[15111,557.5],[16103,1347.0],[17351,673.5],[19591,2245.0],[19630,2245.8],[19911,2245.0],[20116,1796.8],[23111,1122.5],[27591,2686.5],[27770,2686.5],[28001,2686.5],[33351,1348.5],[33607,1348.5],[38458,674.3],[38714,1348.5],[38887,1348.5],[40538,1348.5],[40591,1348.5],[41534,1348.5],[46874,1348.5],[49530,1386.1],[49705,1490.3],[51150,1593.8],[51258,1145.9],[52090,452.8]],"lw1_density_b2":[[0,674.3],[13223,1348.5],[14375,1231.8],[15111,1115.1],[16103,557.5],[16202,556.8],[17351,1347.0],[19591,1122.5],[19630,1123.3],[19911,2455.0],[20116,1901.7],[23111,1227.5],[27591,2686.5],[27770,2686.5],[28001,2686.5],[33351,1348.5],[33607,1348.5],[38458,674.3],[38714,1348.5],[38887,1348.5],[40538,1348.5],[40591,1348.5],[41534,1348.5],[46874,1348.5],[49530,1386.1],[49705,1490.3],[51150,1593.8],[51258,1145.9],[52090,905.7]]},"insects_incremental_abrupt_reoccurring_balanced":{"det3_full_dual_adwin_lw1":[[0,348.6],[487,1113.5],[967,1787.0],[1671,2461.3],[3975,2021.2],[4487,2695.5],[4935,3136.3],[5028,3136.3],[6426,2579.6],[8141,3253.8],[8406,3253.8],[8494,3253.8],[11713,3253.8],[11839,3253.8],[12069,3253.8],[15309,3928.1],[21056,3811.4],[23379,3069.2],[26598,3382.4],[26950,3730.5],[27526,4626.2],[31110,2720.1],[35705,3394.4],[41964,4068.7],[42171,3952.0],[43820,4068.7],[45343,4509.5],[45369,4509.5],[47890,4626.2],[50117,4440.9],[53400,4997.8],[53499,4893.6],[53656,5219.3],[54328,4997.8],[54741,5219.3],[56244,5219.3],[56597,5219.3],[57323,4217.8],[59595,4545.0],[59795,4545.0],[59845,4323.6],[60105,4545.0],[61086,4545.0],[62063,4545.0],[62161,4545.0],[67820,4545.0],[68830,5102.5],[72657,4893.6],[72992,5102.5],[73148,5102.5],[74692,5219.3],[77271,4789.5]],"lw1_entry_f15":[[0,348.6],[487,556.8],[967,673.5],[4295,674.3],[8666,674.3],[13920,674.3],[14180,674.3],[14424,674.3],[14619,674.3],[15059,674.3],[15226,674.3],[15360,674.3],[21088,557.5],[21230,244.4],[23539,276.1],[26598,452.8],[27046,452.8],[27526,674.3],[30457,674.3],[30944,557.5],[33818,674.3],[34540,674.3],[41964,674.3],[42636,557.5],[42818,557.5],[44159,557.5],[44196,452.8],[44479,556.8],[48018,557.5],[50117,244.4],[53400,452.8],[53656,452.8],[54328,673.5],[54779,674.3],[57195,674.3],[57303,452.8],[57421,674.3],[62654,674.3],[64503,674.3],[64527,674.3],[68689,674.3],[72516,557.5],[72578,557.5],[74935,557.5],[76887,276.1]],"lw1_rent_l10":[[0,348.6],[487,1113.5],[967,1230.3],[1671,1347.7],[3975,1348.5],[4312,1231.8],[4456,1348.5],[8570,2022.8],[11437,1348.5],[12232,1348.5],[15296,1348.5],[15446,1348.5],[21028,1348.5],[21125,918.6],[23558,552.2],[26585,624.7],[27097,697.3],[27545,1348.5],[27707,1348.5],[28169,1348.5],[28274,1348.5],[28646,1348.5],[29093,1348.5],[30476,1348.5],[30546,1127.1],[33836,1347.7],[37576,1347.7],[41306,1901.0],[41964,2455.0],[48799,1227.5],[51378,552.2],[53381,348.6],[53637,905.7],[54341,1126.3],[54745,1347.7],[56739,1347.7],[57304,1348.5],[61675,2022.8],[61825,2022.8],[65374,1348.5],[65975,1348.5],[67817,1348.5],[68606,2022.8],[72177,2022.8],[76932,1789.4]],"lw1_freq_b2":[[0,348.6],[487,1113.5],[967,556.8],[1671,1348.5],[1719,1348.5],[1970,1348.5],[3943,1348.5],[4487,1347.7],[4935,1115.1],[5028,1115.1],[6426,1115.1],[7917,1231.8],[8022,1231.8],[15373,1115.1],[21120,1115.1],[23539,552.2],[26598,520.6],[26950,697.4],[27526,489.1],[30457,1348.5],[30944,1231.8],[33818,1348.5],[34540,1348.5],[41964,1348.5],[42093,1231.8],[42636,1115.1],[42818,1115.1],[44095,1115.1],[44127,906.1],[44511,1115.1],[47890,1115.1],[50117,244.4],[53400,801.5],[53499,697.2],[54328,1347.0],[54779,1347.7],[57195,1347.0],[57483,1230.3],[57492,1230.3],[57963,1114.3],[59691,1113.5],[60171,556.8],[61131,1347.0],[68587,1348.5],[72030,1231.8],[76785,1115.1]],"lw1_density_b2":[[0,348.6],[487,1113.5],[967,556.8],[1671,1348.5],[1719,1348.5],[1970,1348.5],[3943,1348.5],[4487,1347.7],[4935,1115.1],[5028,1115.1],[6426,1115.1],[7917,1231.8],[8022,1231.8],[15373,1115.1],[21120,1115.1],[23539,552.2],[26598,520.6],[26950,697.4],[27526,489.1],[30457,1348.5],[30944,1231.8],[33818,1348.5],[34540,1348.5],[41964,1348.5],[42091,1231.8],[42636,1115.1],[42818,1115.1],[44095,1115.1],[44127,906.1],[44511,1115.1],[47890,1115.1],[50117,244.4],[53400,801.5],[53499,697.2],[54328,1347.0],[54779,1347.7],[57195,1347.0],[57483,1230.3],[57492,1230.3],[57963,1114.3],[59691,1113.5],[60171,556.8],[61131,1347.0],[68587,1348.5],[72030,1231.8],[76785,1115.1]]},"insects_incremental_balanced":{"det3_full_dual_adwin_lw1":[[0,674.3],[1831,1348.5],[6759,2022.8],[12935,2697.0],[39962,4710.9],[53338,5385.1]],"lw1_entry_f15":[[0,674.3],[1831,674.3],[6759,674.3],[12935,674.3],[12971,674.3],[39962,1344.0],[53338,674.3],[53705,674.3],[53781,674.3],[54009,674.3]],"lw1_rent_l10":[[0,674.3],[1831,1348.5],[6759,1348.5],[12935,1348.5],[39962,2688.1],[53338,2018.3]],"lw1_freq_b2":[[0,674.3],[1831,1348.5],[6759,1348.5],[12935,1348.5],[39962,2018.3],[53338,1348.5],[53705,1348.5],[53781,1348.5],[54009,1348.5]],"lw1_density_b2":[[0,674.3],[1831,1348.5],[6759,1348.5],[12935,1348.5],[39962,2018.3],[53338,1348.5],[53705,1348.5],[53781,1348.5],[54009,1348.5]]},"insects_incremental_gradual_balanced":{"det3_full_dual_adwin_lw1":[[0,452.8],[487,1113.5],[839,1671.9],[1428,1671.9],[3143,2229.4],[3527,2902.9],[3538,2902.9],[3655,2902.1],[3783,3693.9],[4234,3693.9],[4337,3693.9],[4464,3693.9],[5915,3693.9],[5997,3693.9],[6106,3693.9],[6150,3693.9],[6212,3693.9],[6293,3693.9],[6426,3693.9],[6443,3693.9],[6524,3693.9],[8794,3810.6],[10829,3136.3],[10861,2810.7],[11840,1811.6],[13824,1915.5],[14016,1915.5],[15360,2707.3],[15400,2707.3],[18946,2707.3],[19054,2707.3],[19254,2707.3],[23027,2277.4],[23379,2730.2]],"lw1_entry_f15":[[0,452.8],[487,556.8],[839,557.5],[1428,557.5],[3143,557.5],[3527,673.5],[3657,674.3],[11994,674.3],[13837,244.4],[13883,348.6],[13997,674.3],[14125,674.2],[14276,674.3],[23149,674.3],[23373,348.6],[23419,140.2]],"lw1_rent_l10":[[0,452.8],[487,1113.5],[839,1115.1],[1428,1115.1],[3143,1672.6],[3527,1788.6],[3538,1788.6],[3655,1788.6],[3751,1788.6],[3783,1905.3],[11162,2579.6],[13946,1463.2],[23149,1906.1],[23373,906.2],[23394,697.7]],"lw1_freq_b2":[[0,452.8],[487,1113.5],[839,1115.1],[1428,1115.1],[3143,1115.1],[3527,1115.1],[3551,1115.1],[3662,1231.0],[3733,1231.8],[4124,1231.8],[4245,1231.8],[10919,1348.5],[11930,697.3],[13837,244.4],[13883,348.6],[13997,1348.5],[23117,1348.5],[23373,697.3],[23421,488.8]],"lw1_density_b2":[[0,452.8],[487,1113.5],[839,1115.1],[1428,1115.1],[3143,1115.1],[3527,1115.1],[3551,1115.1],[3662,1346.9],[3733,1347.7],[4124,1347.7],[4245,1347.7],[10919,1348.5],[11930,697.3],[13837,244.4],[13883,348.6],[13997,1348.5],[23117,1348.5],[23373,697.3],[23421,488.8]]},"insects_incremental_reoccurring_balanced":{"det3_full_dual_adwin_lw1":[[0,348.6],[263,904.1],[954,1578.4],[982,1800.6],[1253,1800.6],[1345,1800.6],[3917,2474.8],[4047,2474.8],[4237,3031.6],[4490,3031.6],[8589,2809.4],[15232,3705.8],[15447,3705.8],[15708,3253.8],[18675,3253.8],[23654,3694.6],[26585,4263.4],[29657,5373.7],[30390,5373.7],[32758,5373.7],[34636,6048.0],[35235,6048.0],[37397,6048.0],[37529,6048.0],[41375,6722.2],[46162,6606.3],[48965,6280.2],[49221,6071.8],[52086,5305.8],[53016,5613.6],[53400,5582.7],[53656,5238.8],[54347,5354.8],[57739,5354.8],[62347,5354.8],[62583,5354.8],[64876,5354.8],[64917,5354.8],[65643,5471.5],[65688,5471.5],[68619,5869.6],[68971,5961.8],[71147,5961.8],[71595,5751.3],[71649,5961.8],[73291,5961.8],[73451,5961.8],[73570,5961.8],[75518,5532.8],[77105,5532.8]],"lw1_entry_f15":[[0,348.6],[263,452.1],[954,674.3],[3917,674.3],[8768,674.3],[8860,674.3],[15411,674.3],[19782,674.3],[21017,557.5],[23564,244.4],[26591,452.8],[26698,348.6],[29439,1110.3],[29848,557.5],[30335,673.5],[30341,556.8],[30815,673.5],[30993,674.3],[33746,674.3],[44101,674.3],[52792,557.5],[53272,140.2],[53400,348.6],[53656,557.5],[54347,673.5],[57310,674.3],[57592,452.8],[57645,674.3],[58830,557.5],[60517,674.3],[61534,674.3],[61662,674.3],[66142,674.3],[66796,674.3],[67045,674.3],[67361,674.3],[68670,674.3],[72113,557.5],[72336,557.5],[74660,557.5],[74709,244.4],[76951,244.4],[76992,140.2]],"lw1_rent_l10":[[0,348.6],[263,904.1],[954,1126.3],[982,1348.5],[1253,1348.5],[1345,1348.5],[3917,1348.5],[4047,1348.5],[4237,1231.0],[4557,1113.5],[4845,1115.1],[5357,1788.6],[5388,1788.6],[7936,1789.4],[15488,1789.4],[15772,1905.3],[18048,1789.4],[21619,1672.6],[23494,244.4],[26598,905.7],[29670,2220.7],[29848,2220.7],[30269,2336.6],[30502,2336.6],[30727,2452.5],[31327,1900.5],[33305,1348.5],[33849,2022.8],[41004,2022.8],[41585,1906.1],[49695,1789.4],[53106,1226.5],[53394,1371.5],[53650,1905.3],[54341,1347.7],[57304,1347.7],[57688,1231.0],[62379,1348.5],[62402,1348.5],[66123,1348.5],[68651,1348.5],[68939,1231.0],[72126,1114.3],[73538,1114.3],[73771,1114.3],[74673,1671.9],[74711,1358.7],[76964,488.8],[76992,384.6]],"lw1_freq_b2":[[0,348.6],[263,904.1],[954,452.1],[982,674.3],[1253,674.3],[1345,674.3],[3917,1348.5],[8768,1348.5],[8860,1348.5],[15411,1348.5],[19782,1348.5],[21017,557.5],[23564,488.8],[26591,244.4],[29695,2220.7],[30303,1783.8],[30464,1231.0],[30783,1347.0],[31096,1347.7],[31105,1347.7],[34207,1347.7],[41586,1347.7],[45989,557.5],[48888,905.7],[49129,905.7],[49209,697.2],[52600,729.0],[52856,280.4],[53400,488.8],[53656,697.8],[54347,814.5],[54734,814.5],[57236,1348.5],[57592,1127.1],[57645,1348.5],[58830,1231.8],[60517,1348.5],[61534,1348.5],[61662,1348.5],[66142,1348.5],[66796,1348.5],[67045,1348.5],[67361,1348.5],[68670,1348.5],[68878,1348.5],[69370,1231.8],[70463,1348.5],[72145,1348.5],[74692,557.5],[76983,488.8],[76992,384.6]],"lw1_density_b2":[[0,348.6],[263,904.1],[954,452.1],[982,674.3],[1253,674.3],[1345,674.3],[3917,1348.5],[8768,1348.5],[8860,1348.5],[15411,1348.5],[19782,1348.5],[21017,557.5],[23564,488.8],[26591,244.4],[29695,2220.7],[30303,1783.8],[30464,1231.0],[30783,1347.0],[31096,1347.7],[31105,1347.7],[34207,1347.7],[41586,1347.7],[45989,557.5],[48888,905.7],[49129,905.7],[49209,697.2],[52600,729.0],[52856,280.4],[53400,488.8],[53656,697.8],[54347,814.5],[54734,814.5],[57236,1348.5],[57592,1127.1],[57645,1348.5],[58830,1231.8],[60517,1348.5],[61534,1348.5],[61662,1348.5],[66142,1348.5],[66796,1348.5],[67045,1348.5],[67361,1348.5],[68670,1348.5],[68878,1348.5],[69370,1231.8],[70463,1348.5],[72145,1348.5],[74692,557.5],[76983,488.8],[76992,384.6]]},"syn_gradual":{"det3_full_dual_adwin_lw1":[[0,141.5],[1250,155.6],[2000,169.7],[2250,183.9],[4500,198.0],[5750,212.2],[6250,226.3],[6500,240.5],[8250,268.7],[13250,265.6],[14000,307.2],[14250,293.4],[14750,320.9],[15500,338.2],[16500,352.3],[16750,380.2],[18000,435.9],[19500,477.5],[20750,450.1],[21000,491.7],[21500,477.9],[21750,573.9],[22000,602.2],[23250,616.4],[23500,643.8],[24250,657.9],[25250,740.7],[25500,699.5],[27000,713.7],[27250,741.5],[27750,755.2],[28000,769.0],[32500,825.1],[32750,894.1],[33500,908.2],[34250,922.4],[35000,936.5],[35250,964.4],[38500,1019.2],[39500,1033.4],[40000,1074.5],[40250,1088.7],[40500,1144.0],[40750,1102.8],[41000,1144.0],[41500,1102.8],[42500,1144.0],[44000,1171.8],[44250,1199.7],[44500,1240.8],[45000,1254.9],[46250,1365.1],[46750,1338.1],[50750,1352.2],[51500,1407.1],[51750,1448.2],[52000,1489.4],[53500,1503.1],[53750,1585.3],[54000,1640.6],[54250,1599.5],[55250,1654.8],[55500,1613.6],[56000,1627.8],[56250,1641.5],[56500,1737.9],[56750,1696.7],[58500,1710.9],[59000,1725.0],[59750,1780.3],[61000,1794.4],[63250,1932.4],[64500,1960.3],[65250,1974.4],[66750,1964.9],[67250,2020.2],[67500,2034.3],[68750,2048.5],[70000,2017.5],[71250,2041.1],[72250,2110.1],[72500,2082.7],[73250,2096.8],[74250,2110.5],[75500,2138.4],[76750,2165.8],[77500,2193.7],[78000,2180.0],[81500,2249.0],[81750,2221.5],[82000,2249.0],[82250,2221.5],[82750,2249.0],[83250,2221.5],[83500,2304.3],[83750,2276.8],[84750,2496.6],[85000,2524.0],[85250,2469.6],[86250,2497.1],[86750,2511.2],[87000,2497.5],[87500,2525.4],[87750,2539.1],[90500,2497.1],[91000,2624.6],[91500,2720.9],[92000,2652.4],[92250,2720.9],[92500,2652.4],[92750,2720.9],[93250,2748.4],[93500,2665.7],[95000,2747.9],[97500,2762.1],[98000,2776.2],[99500,2790.4],[100000,2790.4]],"lw1_entry_f15":[[0,141.5],[1250,141.4],[14000,155.2],[14250,141.4],[14750,168.9],[18000,196.3],[18750,168.9],[20750,141.4],[21000,155.2],[21500,141.4],[21750,237.4],[23500,264.9],[24250,292.3],[25250,319.7],[25500,278.6],[27000,251.2],[27750,264.9],[28000,278.6],[32500,237.4],[32750,251.1],[35250,278.6],[35750,223.7],[37000,278.6],[38500,333.4],[39500,292.3],[40250,182.6],[44250,196.3],[44500,237.4],[46750,141.4],[51500,196.3],[52000,237.4],[53250,347.1],[53500,360.8],[53750,443.1],[54500,402.0],[55500,360.8],[56000,347.1],[56500,319.7],[56750,278.5],[59000,237.4],[59500,278.6],[59750,196.3],[61000,210.0],[61500,251.1],[63250,319.7],[63500,264.9],[64750,278.6],[65000,223.7],[65500,278.6],[66500,292.3],[69500,319.7],[69750,333.4],[70250,319.7],[72250,347.1],[72500,319.7],[75500,251.1],[76750,278.6],[77250,319.7],[77500,306.0],[78250,333.4],[78750,278.6],[81250,264.9],[83500,237.4],[84750,306.0],[85000,251.1],[85250,182.6],[87500,289.1],[88250,371.3],[90500,357.6],[91500,234.2],[93750,141.4],[95000,223.7],[97250,251.1],[97500,333.4],[98000,456.8],[98250,450.4],[99250,505.3],[100000,505.3]],"lw1_rent_l10":[[0,141.5],[1250,155.6],[2000,169.7],[2250,183.9],[4500,198.0],[5750,212.2],[6250,226.3],[6500,240.5],[8250,268.7],[13000,254.6],[13250,237.3],[14000,278.9],[14250,265.1],[14750,292.6],[15500,309.9],[16750,323.6],[18000,309.5],[19500,336.9],[20750,309.5],[21000,336.9],[21500,323.2],[21750,419.2],[23250,433.4],[23500,460.8],[25250,529.3],[25500,488.2],[27000,502.4],[27750,516.1],[28000,529.8],[32750,570.9],[34250,529.7],[35000,502.3],[35250,530.2],[37000,585.0],[38500,639.9],[40000,667.3],[40250,626.6],[44000,612.9],[44250,626.6],[44500,667.7],[46250,722.6],[46750,695.6],[50750,626.6],[51500,681.4],[51750,722.6],[52000,763.7],[53500,777.4],[53750,859.7],[54000,900.8],[54250,859.7],[55250,955.7],[55500,914.5],[56000,900.8],[56250,941.9],[56500,928.2],[56750,887.1],[58250,859.7],[59000,818.5],[59500,859.7],[59750,818.1],[61000,872.9],[62500,941.9],[63250,914.0],[64500,872.9],[65250,886.6],[66750,845.9],[67250,887.0],[67500,763.7],[68750,887.0],[70000,859.6],[70750,845.9],[71250,860.1],[72250,873.8],[72500,846.4],[73250,805.2],[75500,764.1],[76250,805.2],[76750,832.7],[77500,819.0],[78000,963.9],[78500,871.1],[81000,884.8],[81250,871.1],[83250,898.9],[83500,939.6],[83750,912.2],[84250,843.6],[84750,929.0],[85250,860.5],[86250,874.2],[86750,846.8],[87500,860.1],[88250,942.3],[90500,928.6],[91000,942.7],[91250,1011.3],[91500,806.1],[93500,613.3],[94500,627.0],[94750,640.7],[95000,722.9],[97250,750.4],[97500,832.6],[97750,860.1],[98250,840.0],[100000,840.0]],"lw1_freq_b2":[[0,141.5],[1250,155.6],[2000,169.7],[2250,183.9],[4500,198.0],[5750,212.2],[6250,226.3],[6500,240.5],[8250,268.7],[13000,254.6],[13250,251.4],[14000,293.0],[14250,279.3],[14750,306.7],[15500,309.9],[16750,323.6],[18000,309.5],[19500,336.9],[20750,309.5],[21000,336.9],[21500,323.2],[21750,419.2],[23250,433.4],[23500,460.8],[25250,529.3],[25500,488.2],[27000,460.8],[27750,474.5],[28000,488.2],[32750,529.3],[34250,488.2],[35000,460.7],[35250,488.6],[37000,543.5],[38500,598.3],[40250,488.6],[44000,474.9],[44250,488.6],[44500,529.7],[46250,584.6],[46750,488.6],[51500,543.5],[51750,584.6],[52000,625.7],[53500,639.5],[53750,721.7],[54000,762.8],[54250,721.7],[55250,817.7],[55500,776.6],[56000,762.8],[56250,803.9],[56500,790.2],[56750,749.1],[58250,721.7],[59000,666.8],[59500,708.0],[59750,625.7],[61000,680.5],[63250,735.4],[65250,749.1],[66750,694.2],[67250,735.4],[67500,715.3],[70000,708.0],[70750,694.3],[72250,708.0],[72500,680.6],[73250,639.4],[75500,598.3],[76250,639.4],[76750,666.9],[77500,653.1],[77750,653.2],[78000,691.1],[78500,598.3],[81000,612.0],[81250,598.3],[83500,653.2],[83750,625.7],[84000,612.0],[84250,543.5],[84750,611.6],[85250,543.0],[86250,611.6],[86750,584.1],[87500,597.9],[88250,680.1],[90500,666.4],[91250,734.9],[91500,556.7],[93500,487.7],[93750,391.7],[94500,405.5],[94750,419.1],[95000,501.4],[97250,528.8],[97500,611.1],[97750,625.2],[98250,618.9],[99500,633.0],[100000,633.0]],"lw1_density_b2":[[0,141.5],[1250,155.6],[2000,169.7],[2250,183.9],[4500,198.0],[5750,212.2],[6250,226.3],[6500,240.5],[8250,268.7],[13000,254.6],[13250,251.4],[14000,293.0],[14250,279.3],[14750,306.7],[15500,309.9],[16750,323.6],[18000,309.5],[19500,336.9],[20750,309.5],[21000,336.9],[21500,323.2],[21750,419.2],[23250,433.4],[23500,460.8],[25250,529.3],[25500,488.2],[27000,460.8],[27750,474.5],[28000,488.2],[32750,529.3],[34250,488.2],[35000,460.7],[35250,488.6],[37000,543.5],[38500,598.3],[40250,488.6],[44000,474.9],[44250,488.6],[44500,529.7],[46250,584.6],[46750,488.6],[51500,543.5],[51750,584.6],[52000,625.7],[53500,639.5],[53750,721.7],[54000,762.8],[54250,721.7],[55250,817.7],[55500,776.6],[56000,762.8],[56250,803.9],[56500,790.2],[56750,749.1],[58250,721.7],[59000,666.8],[59500,708.0],[59750,625.7],[61000,680.5],[63250,735.4],[65250,749.1],[66750,694.2],[67250,735.4],[67500,721.7],[70000,694.3],[70750,680.5],[72000,708.0],[72250,721.7],[72500,694.3],[73250,653.1],[75500,612.0],[76250,653.1],[76750,680.6],[77500,666.9],[78000,704.8],[78500,612.0],[81000,625.7],[81250,612.0],[83000,639.4],[83250,584.6],[83500,639.4],[83750,612.0],[84250,543.5],[84750,652.7],[85250,584.1],[86250,597.8],[86750,570.4],[87500,584.1],[88250,666.4],[90500,652.7],[91250,721.2],[91500,597.8],[93500,528.8],[93750,432.8],[94500,446.6],[94750,460.3],[95000,542.5],[97250,570.0],[97500,652.2],[97750,666.3],[98250,660.0],[99500,674.1],[100000,674.1]]},"syn_incremental":{"det3_full_dual_adwin_lw1":[[0,141.5],[1000,155.6],[1500,169.7],[1750,183.9],[2750,198.0],[3500,212.2],[4500,226.3],[5250,240.5],[5750,254.6],[6000,268.7],[7500,282.9],[7750,297.0],[13000,311.2],[13500,325.3],[14000,394.3],[16750,408.5],[17000,436.3],[18000,450.5],[20750,574.8],[21000,533.6],[21500,547.4],[23500,588.9],[23750,616.8],[26250,685.8],[26500,700.0],[27000,741.5],[27250,769.0],[29000,810.1],[29500,837.5],[30000,879.1],[30500,893.3],[30750,948.5],[31000,907.4],[31750,949.0],[32250,1003.8],[32750,1072.4],[33000,1017.5],[34250,1100.2],[34500,1072.8],[34750,1113.9],[35000,1155.5],[35250,1128.1],[36000,1142.2],[37750,1183.4],[38000,1210.8],[39750,1279.8],[40250,1308.1],[40750,1404.9],[41000,1350.1],[42500,1405.3],[48250,1515.5],[48500,1446.9],[49250,1474.8],[50750,1488.5],[51500,1540.6],[52250,1582.2],[56250,1637.5],[57250,1679.1],[57500,1670.0],[58250,1725.2],[58500,1697.8],[58750,1697.7],[59250,1739.3],[61500,1766.8],[62750,1794.2],[63000,1808.3],[63250,1849.5],[63500,1877.3],[65750,1826.7],[70000,1799.2],[72000,1836.2],[73500,1867.8],[73750,1895.2],[75000,1909.3],[75250,2097.1],[75500,2097.0],[75750,2111.3],[76250,2125.4],[78000,2139.1],[79250,2180.7],[79500,2167.0],[80000,2152.9],[81750,2331.1],[83000,2358.5],[83250,2331.1],[83750,2372.7],[84500,2517.6],[84750,2438.5],[85750,2520.7],[87000,2534.9],[87500,2549.0],[87750,2563.2],[88250,2604.8],[88750,2683.3],[89750,2655.9],[90250,2638.9],[90500,2680.1],[90750,2694.2],[91000,2708.3],[92500,2694.6],[92750,2667.2],[93250,2763.6],[94500,2983.8],[94750,2791.9],[95250,2819.8],[97750,2836.7],[98750,2891.6],[100000,2891.6]],"lw1_entry_f15":[[0,141.5],[2000,141.4],[14000,168.9],[17000,182.6],[17250,168.9],[20750,210.0],[21000,168.9],[21500,182.6],[23750,173.1],[26250,200.5],[26500,173.1],[27000,159.4],[29000,200.5],[29500,227.9],[31000,186.8],[32250,241.6],[32750,269.1],[33000,214.2],[34000,264.9],[34500,237.4],[34750,278.6],[36000,223.7],[37750,264.9],[38000,292.3],[39750,319.7],[40750,278.6],[42500,306.0],[43000,237.4],[48250,264.8],[48500,196.3],[50750,210.0],[51500,155.2],[54250,278.5],[56250,306.0],[56750,319.7],[57000,306.0],[57250,319.7],[57500,278.5],[58000,264.8],[58500,289.1],[60500,316.5],[61250,289.1],[61750,165.7],[62000,193.1],[63000,234.3],[63250,330.3],[63500,292.3],[63750,264.9],[66250,223.7],[68500,237.4],[69500,278.6],[70000,292.3],[70500,251.2],[71750,429.4],[73500,374.5],[74000,429.4],[75000,374.5],[75250,552.7],[75500,580.1],[75750,497.9],[76250,319.7],[78000,305.9],[79250,264.8],[80750,258.4],[81750,436.6],[83750,464.1],[84250,340.7],[88250,354.4],[88750,415.7],[89250,388.2],[90500,360.8],[94250,388.2],[94750,237.5],[95000,223.7],[95250,196.3],[97750,237.4],[98500,278.6],[100000,278.6]],"lw1_rent_l10":[[0,141.5],[1000,155.6],[1500,169.7],[1750,183.9],[2750,198.0],[3500,212.2],[4500,226.3],[5250,240.5],[5750,254.6],[6000,268.7],[6750,254.6],[7500,268.7],[7750,282.9],[9500,297.0],[14000,366.0],[17000,379.8],[20750,475.8],[21000,434.6],[21500,448.4],[23500,475.8],[23750,489.5],[26250,530.7],[26500,544.8],[27000,572.2],[27250,599.6],[29000,640.8],[29500,668.2],[30000,695.6],[30500,654.5],[30750,681.9],[31000,640.8],[31750,682.4],[32250,737.2],[32750,833.6],[33000,778.8],[34250,833.2],[34500,805.8],[34750,846.9],[35250,819.5],[35750,792.0],[36000,750.9],[37750,792.0],[38000,819.5],[39750,832.7],[40250,805.3],[40500,777.8],[40750,805.7],[41000,750.8],[42500,778.3],[45500,737.1],[48250,791.9],[48500,764.6],[49250,750.9],[50750,764.6],[51500,747.7],[52250,775.1],[56250,761.4],[57250,761.5],[57500,720.3],[58250,747.7],[58500,720.3],[58750,720.2],[59250,761.8],[61750,748.0],[62750,775.5],[63000,682.7],[63250,692.8],[63500,720.2],[63750,706.5],[64250,733.9],[64500,775.1],[64750,871.0],[65000,843.7],[65750,765.1],[68500,778.9],[70000,751.0],[70250,709.9],[72000,746.8],[72750,801.7],[73250,815.4],[73500,774.2],[75250,952.4],[75500,873.9],[75750,877.1],[76250,808.5],[78000,774.3],[79250,815.4],[79500,705.7],[80000,729.4],[80750,708.9],[81750,887.1],[83250,928.7],[84250,1038.3],[84500,901.2],[85250,921.3],[87000,935.4],[87750,949.6],[88750,983.4],[89000,969.7],[89500,1106.8],[89750,1134.2],[90500,1106.8],[91250,1120.9],[92000,1134.7],[92250,1120.9],[92500,1134.7],[94000,1162.1],[94500,1217.4],[94750,1025.5],[95250,1039.6],[96500,1080.8],[100000,1080.8]],"lw1_freq_b2":[[0,141.5],[1000,155.6],[1500,169.7],[1750,183.9],[2750,198.0],[3500,212.2],[4500,226.3],[5250,240.5],[5750,254.6],[6000,268.7],[6750,254.6],[7750,268.7],[9500,282.9],[14000,310.3],[17000,296.2],[20750,392.2],[21000,351.0],[21500,364.8],[23750,350.6],[26250,419.6],[26500,392.2],[27000,419.6],[29000,460.7],[29500,488.2],[30000,515.6],[30500,474.5],[30750,501.9],[31000,460.7],[32250,515.6],[32750,543.0],[33000,488.2],[34250,529.3],[34500,501.9],[34750,543.0],[35750,515.6],[36000,474.4],[37750,515.6],[38000,543.0],[39750,570.4],[40250,529.3],[40750,501.4],[41000,446.6],[42500,501.8],[45500,460.7],[48250,515.5],[48500,447.0],[50750,460.7],[51500,443.8],[52250,471.3],[56250,498.7],[57250,540.3],[57500,499.1],[58000,485.4],[60500,512.8],[61250,485.4],[61500,498.7],[61750,471.2],[62000,498.7],[63000,405.9],[63250,443.8],[63500,471.3],[63750,457.6],[64250,485.0],[64500,526.1],[65000,526.2],[65750,447.6],[68500,461.4],[69500,488.8],[70000,502.5],[70500,461.4],[72000,498.3],[72750,553.2],[73500,512.0],[75000,526.2],[75250,704.4],[75500,667.4],[75750,670.6],[76250,602.0],[78000,567.8],[79250,608.9],[79500,499.2],[80000,481.3],[80750,460.8],[81750,639.0],[83750,666.4],[84000,790.2],[84500,721.7],[85250,741.8],[87750,755.9],[88000,836.0],[88750,869.8],[89750,897.3],[90250,869.8],[91250,842.4],[94000,869.8],[94500,897.3],[94750,705.4],[95250,719.5],[96500,760.6],[100000,760.6]],"lw1_density_b2":[[0,141.5],[1000,155.6],[1500,169.7],[1750,183.9],[2750,198.0],[3500,212.2],[4500,226.3],[5250,240.5],[5750,254.6],[6000,268.7],[6750,254.6],[7750,268.7],[9500,282.9],[14000,310.3],[17000,296.2],[20750,392.2],[21000,351.0],[21500,364.8],[23750,350.6],[26250,419.6],[26500,392.2],[27000,419.6],[29000,460.7],[29500,488.2],[30000,515.6],[30500,474.5],[30750,501.9],[31000,460.7],[32250,515.6],[32750,543.0],[33000,488.2],[34250,529.3],[34500,501.9],[34750,543.0],[35750,515.6],[36000,474.4],[37750,515.6],[38000,543.0],[39750,570.4],[40250,529.3],[40750,515.6],[41000,460.7],[42500,516.0],[45500,474.8],[48250,529.7],[48500,461.1],[50750,474.9],[51500,458.0],[52250,485.4],[56250,512.8],[57250,540.3],[57500,499.1],[58000,485.4],[60500,512.8],[61250,485.4],[61500,498.7],[61750,471.2],[62000,498.7],[63000,405.9],[63250,443.8],[63500,471.3],[63750,457.6],[64250,485.0],[64500,526.1],[65000,526.2],[65750,447.6],[68500,461.4],[69500,488.8],[70000,502.5],[70500,461.4],[72000,498.3],[72750,553.2],[73500,512.0],[75000,526.2],[75250,704.4],[75500,667.4],[75750,670.6],[76250,602.0],[78000,567.8],[79250,608.9],[79500,499.2],[80000,481.3],[80750,460.8],[81750,639.0],[83750,666.4],[84000,790.2],[84500,721.7],[85250,741.8],[87750,755.9],[88000,836.0],[88750,869.8],[89750,897.3],[90250,869.8],[91250,842.4],[94000,869.8],[94500,897.3],[94750,705.4],[95250,719.5],[96500,760.6],[100000,760.6]]},"syn_recurring_gradual":{"det3_full_dual_adwin_lw1":[[0,141.4],[2500,169.7],[3750,226.3],[8000,254.6],[8250,282.9],[15750,310.3],[16000,338.6],[16500,366.9],[22250,450.1],[27250,533.3],[27500,505.8],[28250,616.4],[28500,753.5],[28750,671.2],[30750,726.9],[32250,781.8],[36250,865.0],[36750,1002.1],[37500,1084.3],[38250,1048.8],[39250,993.9],[43000,1104.5],[45500,1215.1],[47000,1270.0],[50500,1435.4],[53750,1683.0],[58500,1800.0],[63000,1910.5],[63250,1828.3],[63750,2075.9],[66250,2213.9],[70500,2186.4],[72500,2184.7],[73000,2376.6],[75500,2569.4],[78500,2404.0],[82000,2431.4],[90000,2651.6],[92000,2817.0],[93000,3037.2],[100000,3037.2]],"lw1_entry_f15":[[0,141.4],[15750,168.9],[17500,196.3],[22250,251.2],[27000,278.6],[27250,223.8],[28500,278.6],[28750,196.3],[34000,251.2],[36250,189.9],[36750,327.0],[37500,409.3],[45250,327.0],[45750,189.9],[53750,135.0],[58000,293.2],[58500,299.6],[63000,360.7],[64750,141.4],[65750,360.8],[66000,141.4],[66250,360.8],[67500,388.2],[70250,360.8],[72000,470.5],[73250,360.8],[74000,415.6],[79000,360.8],[83000,388.2],[86750,443.1],[91500,443.0],[93000,470.5],[93250,443.0],[93500,470.5],[100000,470.5]],"lw1_rent_l10":[[0,141.4],[2500,169.7],[3750,198.0],[8000,226.3],[8250,254.6],[15750,282.1],[22250,253.8],[27250,337.0],[27500,309.5],[28250,420.1],[28500,557.2],[28750,474.9],[30750,502.3],[32250,557.2],[36250,640.4],[36750,777.5],[37500,859.7],[38250,797.6],[39250,742.8],[43000,797.6],[47000,852.5],[50500,934.7],[53750,1182.4],[58500,1244.5],[63000,1355.0],[63250,1272.8],[63750,1355.0],[70500,1327.5],[72500,1409.8],[73000,1601.7],[73250,1573.5],[75500,1600.9],[83000,1490.3],[90000,1517.8],[91500,1600.0],[93000,1654.8],[100000,1654.8]],"lw1_freq_b2":[[0,141.4],[2500,169.7],[3750,198.0],[8000,226.3],[8250,254.6],[15750,282.1],[22250,253.8],[27250,281.2],[27500,253.8],[28250,364.3],[28500,501.4],[28750,419.2],[32250,474.0],[36250,557.2],[36750,694.3],[37500,776.5],[38250,770.2],[39250,715.3],[45500,549.9],[47000,604.8],[53750,687.0],[58500,693.4],[63250,611.1],[63750,721.7],[70500,694.2],[72500,776.5],[73000,968.4],[75500,995.8],[80500,1050.7],[82000,1078.1],[90000,1133.0],[90250,1105.6],[91750,1050.7],[92250,1016.8],[93250,962.0],[94000,797.5],[95500,989.4],[100000,989.4]],"lw1_density_b2":[[0,141.4],[2500,169.7],[3750,198.0],[8000,226.3],[8250,254.6],[15750,282.1],[22250,253.8],[27250,281.2],[27500,253.8],[28250,364.3],[28500,501.4],[28750,419.2],[32250,474.0],[36250,557.2],[36750,694.3],[37500,776.5],[38250,770.2],[39250,715.3],[45500,549.9],[47000,604.8],[53750,687.0],[58500,693.4],[63250,611.1],[63750,721.7],[70500,694.2],[72500,776.5],[73000,968.4],[75500,995.8],[80500,1050.7],[82000,1078.1],[90000,1133.0],[90250,1105.6],[91750,1050.7],[92250,1016.8],[93250,962.0],[94000,797.5],[95500,989.4],[100000,989.4]]},"syn_recurring_incremental":{"det3_full_dual_adwin_lw1":[[0,141.4],[1500,212.2],[9000,282.9],[16500,353.6],[23750,490.8],[30250,561.5],[33250,906.5],[38750,1180.7],[42500,1594.3],[43750,1939.2],[45500,1233.1],[52000,1646.6],[54750,1733.5],[57250,1802.1],[61500,1870.7],[63500,2144.9],[71000,2558.3],[72750,3176.8],[73000,2765.8],[73250,3177.1],[75000,2765.8],[75500,3198.0],[78500,3680.0],[85500,4346.4],[91000,5034.0],[98000,5927.4],[100000,5927.4]],"lw1_entry_f15":[[0,141.4],[23750,278.6],[30500,141.4],[33000,210.1],[33250,141.4],[37000,484.2],[43250,141.4],[43500,484.2],[43750,141.4],[50750,484.2],[57000,621.4],[57500,689.9],[63750,552.7],[73750,810.9],[77000,826.8],[82750,964.0],[88500,1032.5],[90250,826.8],[99750,948.1],[100000,948.1]],"lw1_rent_l10":[[0,141.4],[1500,212.2],[9000,282.9],[12750,212.2],[23750,349.3],[30250,557.2],[30500,420.0],[37000,762.8],[42000,968.4],[43250,625.6],[43500,968.4],[43750,625.6],[50750,968.4],[52000,1381.9],[55250,1450.5],[62000,1519.1],[78250,1745.7],[79000,1814.2],[85500,1400.7],[90000,1469.3],[98250,1998.8],[100000,1998.8]],"lw1_freq_b2":[[0,141.4],[1500,212.2],[9000,282.9],[12750,212.2],[23750,349.3],[30250,557.2],[30500,420.0],[37000,762.8],[42000,968.4],[43250,625.6],[43500,968.4],[43750,625.6],[50750,968.4],[55250,897.7],[58500,554.9],[62000,623.5],[63500,694.3],[66000,1037.0],[72500,897.7],[78750,1242.7],[79000,1105.5],[82750,1242.7],[85250,900.0],[85500,1242.7],[87500,900.0],[90500,692.1],[93500,1034.8],[100000,1034.8]],"lw1_density_b2":[[0,141.4],[1500,212.2],[9000,282.9],[12750,212.2],[23750,349.3],[30250,557.2],[30500,420.0],[37000,762.8],[42000,968.4],[43250,625.6],[43500,968.4],[43750,625.6],[50750,968.4],[55250,897.7],[58500,554.9],[62000,623.5],[63500,694.3],[66000,1037.0],[72500,897.7],[78750,1242.7],[79000,1105.5],[82750,1242.7],[85250,900.0],[85500,1242.7],[87500,900.0],[90500,692.1],[93500,1034.8],[100000,1034.8]]},"syn_recurring_sudden":{"det3_full_dual_adwin_lw1":[[0,141.4],[4250,188.6],[5500,235.7],[7000,251.2],[12500,330.0],[19750,561.5],[21750,607.3],[29500,837.3],[31000,1020.1],[34250,1113.0],[35750,1295.8],[38250,1434.4],[45000,1285.1],[47000,1376.6],[53250,1606.5],[56750,1652.2],[57000,1560.8],[60500,1892.9],[65500,2030.0],[71250,2351.3],[72750,2489.9],[74250,2398.6],[78250,1845.7],[83000,1892.8],[85250,1984.3],[90500,1705.6],[96750,1981.3],[97250,2256.9],[100000,2256.9]],"lw1_entry_f15":[[0,141.4],[7000,109.7],[12500,141.4],[21750,187.2],[25000,232.9],[27000,370.1],[29500,232.9],[31500,278.6],[32000,187.2],[34000,187.0],[35750,165.9],[38250,120.1],[45250,141.3],[47250,187.2],[47500,232.8],[52750,461.3],[53500,232.8],[56750,141.4],[61000,369.9],[62750,415.7],[71250,187.2],[74500,141.4],[77000,369.9],[77250,689.8],[77750,781.3],[79000,689.8],[83000,461.3],[84500,781.3],[96750,689.8],[97250,461.3],[99750,781.2],[100000,781.2]],"lw1_rent_l10":[[0,141.4],[4250,188.6],[5500,235.7],[7000,251.2],[12500,282.9],[19750,281.5],[21750,327.2],[29500,557.3],[34250,741.5],[38250,787.2],[41750,833.0],[47000,878.7],[48500,924.4],[53250,1015.8],[56750,729.5],[60250,811.8],[62000,868.1],[71250,1005.2],[72750,1061.5],[74500,830.0],[78000,922.9],[78250,831.5],[82750,754.1],[90500,845.4],[90750,1060.0],[96750,1198.5],[97250,968.5],[100000,968.5]],"lw1_freq_b2":[[0,141.4],[4250,188.6],[5500,235.7],[7000,251.2],[12500,282.9],[19750,281.5],[21750,327.2],[29500,557.3],[38250,464.4],[41750,510.1],[45000,417.2],[48500,555.9],[53250,694.4],[60250,638.1],[62000,694.4],[62250,831.5],[71000,647.2],[73000,601.5],[78250,738.6],[82750,661.2],[90500,676.6],[90750,891.1],[97000,754.0],[97250,524.0],[100000,524.0]],"lw1_density_b2":[[0,141.4],[4250,188.6],[5500,235.7],[7000,251.2],[12500,282.9],[19750,281.5],[21750,327.2],[29500,557.3],[38250,464.4],[41750,510.1],[45000,417.2],[48500,555.9],[53250,694.4],[60250,638.1],[62000,694.4],[62250,831.5],[71000,647.2],[73000,601.5],[78250,738.6],[82750,661.2],[90500,676.6],[90750,891.1],[97000,754.0],[97250,524.0],[100000,524.0]]},"syn_sudden":{"det3_full_dual_adwin_lw1":[[0,141.5],[1500,155.6],[3000,183.9],[3500,198.0],[3750,208.9],[5250,223.1],[5500,237.2],[6000,251.4],[7000,265.5],[7250,279.6],[10000,293.8],[13500,307.9],[13750,336.2],[17500,364.1],[18500,392.0],[19750,433.5],[20250,447.7],[22000,565.7],[22750,593.1],[23000,606.9],[24250,621.0],[25750,635.1],[26000,685.8],[26250,714.1],[26500,728.2],[29250,755.6],[30250,810.5],[31750,824.1],[33250,783.0],[35000,824.6],[36000,852.5],[36750,880.3],[37000,825.5],[37250,822.4],[37500,863.5],[38250,891.4],[39000,881.9],[40500,895.6],[41250,868.2],[42250,891.8],[44750,933.0],[45000,947.1],[45250,974.9],[45500,1061.9],[46250,1076.0],[46750,1106.6],[47500,1161.9],[47750,1189.3],[49250,1217.2],[50000,1234.5],[51500,1276.1],[51750,1317.7],[52250,1345.5],[55000,1400.4],[56750,1468.9],[57500,1441.0],[58500,1482.2],[58750,1523.8],[59000,1509.6],[59750,1437.9],[61000,1465.3],[61500,1506.9],[62500,1392.6],[62750,1420.5],[64500,1462.0],[65250,1365.6],[66000,1355.1],[68000,1396.2],[68500,1424.1],[69500,1479.4],[71500,1507.2],[72500,1524.6],[72750,1552.9],[73250,1567.0],[75750,1515.5],[77500,1592.3],[79250,1633.5],[79500,1684.1],[80000,1698.3],[82000,1767.3],[86750,1781.4],[87250,1850.4],[87500,1897.9],[88500,1950.0],[89500,1946.8],[90500,2002.0],[91000,2009.8],[91250,2024.0],[92500,2051.4],[93000,1995.2],[93250,2036.8],[93750,2078.4],[98500,2105.8],[100000,2105.8]],"lw1_entry_f15":[[0,141.5],[1500,141.4],[3750,138.2],[20750,151.9],[21750,138.2],[22000,145.6],[22750,186.8],[23000,200.5],[23250,214.2],[24250,200.5],[26000,223.7],[26250,196.3],[29250,223.7],[30250,278.6],[31250,306.0],[31750,292.3],[33250,251.1],[36000,223.7],[36750,264.8],[37000,278.6],[37250,210.0],[37500,264.8],[38250,210.0],[38500,223.7],[39750,237.4],[45500,210.0],[46000,251.1],[46500,223.7],[48500,264.8],[49250,214.2],[52000,186.8],[52250,227.9],[52750,237.4],[56750,306.0],[57500,264.8],[59000,261.7],[59750,186.8],[60000,231.1],[61250,282.8],[62750,203.6],[64250,189.9],[65250,176.2],[66000,182.6],[68500,141.4],[72500,210.0],[72750,141.4],[74250,168.9],[77250,141.4],[77500,155.2],[82000,210.0],[86750,155.2],[87250,182.6],[88500,168.9],[89500,210.0],[90250,203.6],[90500,217.4],[91250,231.1],[93000,189.9],[93500,203.6],[95250,272.2],[98000,340.8],[98500,368.2],[100000,368.2]],"lw1_rent_l10":[[0,141.5],[1500,155.6],[3000,183.9],[3500,198.0],[3750,208.9],[5250,223.1],[5500,237.2],[6000,251.4],[7000,265.5],[7250,279.6],[12750,265.5],[13500,279.6],[17500,293.4],[18500,307.1],[19750,334.5],[22000,327.4],[22750,354.8],[23000,368.6],[24250,379.1],[26000,429.8],[26250,402.3],[27250,388.1],[28000,415.5],[29250,443.0],[30250,497.8],[31000,525.3],[31750,483.7],[33250,497.8],[35000,539.4],[36000,567.3],[36750,594.7],[37000,580.6],[37250,512.0],[38000,543.0],[39000,570.4],[41250,543.0],[42250,557.1],[45000,543.4],[45250,460.3],[46500,446.6],[47750,474.0],[49250,478.6],[50000,492.8],[51000,575.1],[51500,588.7],[52250,602.5],[52750,550.4],[55000,605.2],[56750,673.7],[57500,618.9],[59000,615.8],[59750,609.4],[62000,629.9],[62750,699.3],[63000,726.7],[64250,698.8],[65250,740.4],[66000,705.7],[68500,681.4],[68750,668.0],[69500,654.0],[71500,681.8],[72750,516.9],[73250,475.8],[73750,503.2],[75750,544.3],[76000,516.5],[77250,465.4],[77500,534.8],[77750,575.9],[80000,644.9],[81500,668.6],[82000,723.4],[82750,682.2],[84000,709.7],[86750,668.5],[87250,637.9],[88500,593.1],[89250,531.5],[90000,520.5],[90250,438.3],[90500,407.7],[91000,357.1],[93000,333.4],[93500,388.3],[93750,484.3],[95500,490.6],[98000,559.2],[98500,586.6],[100000,586.6]],"lw1_freq_b2":[[0,141.5],[1500,155.6],[3000,183.9],[3500,198.0],[3750,208.9],[5250,223.1],[5500,237.2],[6000,251.4],[7000,265.5],[7250,279.6],[17500,293.4],[18500,307.1],[19750,334.5],[22000,327.4],[22750,354.8],[23000,368.6],[24250,379.1],[26000,429.8],[26250,402.3],[27250,388.1],[28000,415.5],[29250,443.0],[30250,497.8],[31000,525.3],[31750,483.7],[33250,497.8],[35000,512.0],[36000,539.8],[36750,567.3],[37000,553.1],[37250,484.6],[38000,474.0],[39000,501.4],[41250,474.0],[45000,460.3],[45250,432.8],[46500,419.1],[47750,446.6],[49250,451.2],[50000,465.4],[51000,547.6],[51500,561.3],[52250,575.0],[52750,522.9],[55000,577.8],[56750,646.3],[57500,591.5],[59000,574.2],[59750,567.8],[62000,588.3],[62750,492.3],[64250,464.4],[65250,450.7],[66000,416.0],[68500,433.3],[69500,474.4],[72750,391.7],[73250,363.9],[73750,391.3],[75750,336.0],[77250,284.9],[77500,299.1],[77750,340.2],[80000,395.1],[81500,418.7],[82000,487.7],[82750,515.6],[86750,460.7],[87250,430.1],[88500,385.3],[89500,382.1],[90000,371.2],[90250,288.9],[90500,299.4],[91000,220.9],[93000,206.8],[93250,192.6],[93500,234.2],[93750,343.9],[94250,330.2],[94750,343.9],[98000,412.4],[98500,439.9],[100000,439.9]],"lw1_density_b2":[[0,141.5],[1500,155.6],[3000,183.9],[3500,198.0],[3750,208.9],[5250,223.1],[5500,237.2],[6000,251.4],[7000,265.5],[7250,279.6],[17500,293.4],[18500,307.1],[19750,334.5],[22000,327.4],[22750,354.8],[23000,368.6],[24250,379.1],[26000,429.8],[26250,402.3],[27250,388.1],[28000,415.5],[29250,443.0],[30250,497.8],[31000,525.3],[31750,483.7],[33250,497.8],[35000,512.0],[36000,539.8],[36750,567.3],[37000,553.1],[37250,484.6],[38000,474.0],[39000,501.4],[41250,474.0],[45000,460.3],[45250,432.8],[46500,419.1],[47750,446.6],[49250,451.2],[50000,465.4],[51000,547.6],[51500,561.3],[52250,575.0],[52750,522.9],[55000,577.8],[56750,646.3],[57500,591.5],[59000,574.2],[59750,567.8],[62000,588.3],[62750,492.3],[64250,464.4],[65250,450.7],[66000,416.0],[68500,433.3],[69500,474.4],[72750,391.7],[73250,363.9],[73750,391.3],[75750,336.0],[77250,284.9],[77500,299.1],[77750,340.2],[80000,395.1],[81500,418.7],[82000,487.7],[82750,515.6],[86750,460.7],[87250,405.9],[88500,361.1],[89500,357.9],[90500,368.4],[91000,289.9],[93000,275.8],[93250,261.6],[93500,303.2],[93750,316.9],[94250,303.2],[94750,316.9],[98000,385.5],[98500,412.9],[100000,412.9]]}},"streams":{"insects_abrupt_balanced":["abrupt_balanced"],"insects_incremental_abrupt_reoccurring_balanced":["incremental_abrupt_reoccurring_balanced"],"insects_incremental_balanced":["incremental_balanced"],"insects_incremental_gradual_balanced":["incremental_gradual_balanced"],"insects_incremental_reoccurring_balanced":["incremental_reoccurring_balanced"],"syn_gradual":["gradual_rbf4_100k_g00","gradual_rbf4_100k_g01","gradual_rbf4_100k_g02","gradual_rbf4_100k_g03","gradual_rbf4_100k_g04","gradual_rbf4_100k_g05","gradual_rbf4_100k_g06","gradual_rbf4_100k_g07","gradual_rbf4_100k_g08","gradual_rbf4_100k_g09"],"syn_incremental":["incremental_rbf4_100k_g00","incremental_rbf4_100k_g01","incremental_rbf4_100k_g02","incremental_rbf4_100k_g03","incremental_rbf4_100k_g04","incremental_rbf4_100k_g05","incremental_rbf4_100k_g06","incremental_rbf4_100k_g07","incremental_rbf4_100k_g08","incremental_rbf4_100k_g09"],"syn_recurring_gradual":["recurring_gradual_rbf4_100k_g01","recurring_gradual_rbf4_100k_g03","recurring_gradual_rbf4_100k_g04","recurring_gradual_rbf4_100k_g05","recurring_gradual_rbf4_100k_g06"],"syn_recurring_incremental":["recurring_incremental_rbf4_100k_g00","recurring_incremental_rbf4_100k_g02"],"syn_recurring_sudden":["recurring_sudden_rbf4_100k_g07","recurring_sudden_rbf4_100k_g08","recurring_sudden_rbf4_100k_g09"],"syn_sudden":["sudden_rbf4_100k_g00","sudden_rbf4_100k_g01","sudden_rbf4_100k_g02","sudden_rbf4_100k_g03","sudden_rbf4_100k_g04","sudden_rbf4_100k_g05","sudden_rbf4_100k_g06","sudden_rbf4_100k_g07","sudden_rbf4_100k_g08","sudden_rbf4_100k_g09"]}};
+
+const DS = [
+  ["insects_abrupt_balanced", "INSECTS 突變", "無重現", 1],
+  ["insects_incremental_balanced", "INSECTS 漸增", "無重現", 1],
+  ["insects_incremental_gradual_balanced", "INSECTS 漸增＋漸變", "無重現", 1],
+  ["syn_sudden", "合成：突變", "無重現", 10],
+  ["syn_gradual", "合成：漸變", "無重現", 10],
+  ["syn_incremental", "合成：增量", "無重現", 10],
+  ["insects_incremental_abrupt_reoccurring_balanced", "INSECTS 漸變＋突變＋重現", "有重現", 1],
+  ["insects_incremental_reoccurring_balanced", "INSECTS 漸變＋重現", "有重現", 1],
+  ["syn_recurring_sudden", "合成：重現・突變", "有重現", 3],
+  ["syn_recurring_gradual", "合成：重現・漸變", "有重現", 5],
+  ["syn_recurring_incremental", "合成：重現・增量", "有重現", 2],
+];
+const DS_SHORT = Object.fromEntries(DS.map(([k, name, , n]) => [k, n > 1 ? `${name}（${n} 條）` : name]));
+const M = {
+  control: { label: bb => bb === "lw1" ? "原始規則（主方法 lw1）" : "原始規則（ECPF 論文）", color: "var(--s-ctrl)", shape: "ring" },
+  entry:   { label: () => "無模型池（entry）", color: "var(--s-entry)", shape: "x" },
+  freq:    { label: () => "Freq", color: "var(--s-freq)", shape: "diamond" },
+  rent:    { label: () => "Rent", color: "var(--s-rent)", shape: "circle" },
+  density: { label: () => "Density", color: "var(--s-density)", shape: "tri" },
+};
+const ALGOS = ["freq", "rent", "density"];
+const NS = "http://www.w3.org/2000/svg";
+let BB = "lw1";
+let TL_DS = "insects_abrupt_balanced";
+
+try { const s = localStorage.getItem("poolfade-mc-bb"); if (s === "lw1" || s === "ecpf") BB = s; } catch (e) {}
+
+const rowsFor = (ds, bb) => DATA.rows.filter(r => r.ds === ds && r.bb === bb);
+const get = (ds, bb, m) => DATA.rows.find(r => r.ds === ds && r.bb === bb && r.m === m);
+
+function el(tag, attrs = {}, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function marker(g, shape, x, y, color, size = 5.5) {
+  const s = size;
+  if (shape === "circle") return el("circle", { cx: x, cy: y, r: s, fill: color, stroke: "var(--paper)", "stroke-width": 2 }, g);
+  if (shape === "ring") return el("circle", { cx: x, cy: y, r: s - .5, fill: "var(--paper)", stroke: color, "stroke-width": 2.2 }, g);
+  if (shape === "diamond") return el("path", { d: `M${x},${y - s - 1}L${x + s + 1},${y}L${x},${y + s + 1}L${x - s - 1},${y}Z`, fill: color, stroke: "var(--paper)", "stroke-width": 2 }, g);
+  if (shape === "tri") return el("path", { d: `M${x},${y - s - 1}L${x + s + .5},${y + s * .8}L${x - s - .5},${y + s * .8}Z`, fill: color, stroke: "var(--paper)", "stroke-width": 2 }, g);
+  if (shape === "x") {
+    const gg = el("g", {}, g);
+    el("path", { d: `M${x - s + 1},${y - s + 1}L${x + s - 1},${y + s - 1}M${x + s - 1},${y - s + 1}L${x - s + 1},${y + s - 1}`, stroke: "var(--paper)", "stroke-width": 5, "stroke-linecap": "round" }, gg);
+    el("path", { d: `M${x - s + 1},${y - s + 1}L${x + s - 1},${y + s - 1}M${x + s - 1},${y - s + 1}L${x - s + 1},${y + s - 1}`, stroke: color, "stroke-width": 2.2, "stroke-linecap": "round" }, gg);
+    return gg;
+  }
+}
+function legendInto(id, keys) {
+  const box = document.getElementById(id);
+  box.innerHTML = "";
+  for (const k of keys) {
+    const sp = document.createElement("span");
+    const sv = el("svg", { width: 14, height: 14, viewBox: "-7 -7 14 14", "aria-hidden": "true" });
+    marker(sv, M[k].shape, 0, 0, M[k].color, 5);
+    sp.appendChild(sv);
+    sp.appendChild(document.createTextNode(M[k].label(BB)));
+    box.appendChild(sp);
+  }
+}
+function niceTicks(lo, hi, n = 5) {
+  const span = hi - lo, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(s => span / s <= n) || 10 * mag;
+  const out = [];
+  const top = Math.ceil(hi / step - 1e-9) * step;
+  for (let v = Math.ceil(lo / step) * step; v <= top + 1e-9; v += step) out.push(+v.toFixed(10));
+  return out;
+}
+const fmtPct = v => (v * 100).toFixed(2) + "%";
+const fmtPts = v => (v > 0 ? "+" : v < 0 ? "−" : "±") + Math.abs(v).toFixed(2) + " 點";
+const fmtKB = v => v >= 1000 ? (v / 1000).toFixed(2) + " MB" : v.toFixed(0) + " KB";
+
+/* tooltip */
+const tip = document.getElementById("tip");
+function showTip(evt, title, rows) {
+  tip.innerHTML = `<div class="t"></div>` + rows.map(() => `<div class="r"><span></span><span></span></div>`).join("");
+  tip.querySelector(".t").textContent = title;
+  tip.querySelectorAll(".r").forEach((r, i) => { r.children[0].textContent = rows[i][0]; r.children[1].textContent = rows[i][1]; });
+  tip.hidden = false;
+  let x, y;
+  if (evt.clientX !== undefined && evt.type.startsWith("mouse") || evt.type.startsWith("pointer")) { x = evt.clientX; y = evt.clientY; }
+  else { const b = evt.target.getBoundingClientRect(); x = b.left + b.width / 2; y = b.top; }
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let left = x + 14, top = y - h - 10;
+  if (left + w > window.innerWidth - 8) left = x - w - 14;
+  if (left < 8) left = 8;
+  if (top < 8) top = y + 16;
+  tip.style.left = left + "px"; tip.style.top = top + "px";
+}
+function hideTip() { tip.hidden = true; }
+function bindTip(g, title, rowsFn) {
+  g.setAttribute("tabindex", "0");
+  g.setAttribute("role", "img");
+  g.setAttribute("aria-label", title + "：" + rowsFn().map(r => r.join(" ")).join("，"));
+  const on = e => showTip(e, title, rowsFn());
+  g.addEventListener("pointermove", on);
+  g.addEventListener("pointerenter", on);
+  g.addEventListener("focus", on);
+  g.addEventListener("pointerleave", hideTip);
+  g.addEventListener("blur", hideTip);
+}
+function pointRows(r) {
+  const c = get(r.ds, r.bb, "control");
+  const rows = [["準確率", fmtPct(r.acc_prequential)], ["池平均記憶體", fmtKB(r.pool_kb_mean)], ["池平均模型數", r.pool_slots_mean.toFixed(2)]];
+  if (r.m !== "control") {
+    rows.push(["準確率變化", fmtPts((r.acc_prequential - c.acc_prequential) * 100)]);
+    rows.push(["記憶體變化", ((r.pool_kb_mean / c.pool_kb_mean - 1) * 100).toFixed(0) + "%"]);
+  }
+  rows.push(["後悔率", r.regret_rate == null ? "無淘汰" : (r.regret_rate * 100).toFixed(0) + "%"]);
+  return rows;
+}
+
+/* figure 1: pareto small multiples */
+function drawPareto() {
+  const host = document.getElementById("pareto-panels");
+  host.innerHTML = "";
+  legendInto("legend-1", ["control", ...ALGOS, "entry"]);
+  for (const [ds, name, tag] of DS) {
+    const rs = rowsFor(ds, BB);
+    const div = document.createElement("div"); div.className = "panel";
+    div.innerHTML = `<h4></h4><div class="sub"></div>`;
+    div.querySelector("h4").textContent = name;
+    div.querySelector(".sub").textContent = tag + (DS.find(d => d[0] === ds)[3] > 1 ? ` · ${DS.find(d => d[0] === ds)[3]} 條串流平均` : "");
+    const W = 340, H = 240, ml = 46, mr = 12, mt = 24, mb = 34;
+    const svg = el("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": name + " 準確率對記憶體散佈圖" }, div);
+    const kbMax = Math.max(...rs.map(r => r.pool_kb_mean)) * 1.1;
+    const accs = rs.map(r => r.acc_prequential * 100);
+    let lo = Math.min(...accs), hi = Math.max(...accs);
+    const pad = Math.max((hi - lo) * .2, .15); lo -= pad; hi += pad;
+    const xt = niceTicks(0, kbMax, 4), yt = niceTicks(lo, hi, 4);
+    const x0 = 0, x1 = Math.max(kbMax, xt[xt.length - 1]);
+    const X = v => ml + (v - x0) / (x1 - x0) * (W - ml - mr);
+    const Y = v => H - mb - (v - lo) / (hi - lo) * (H - mt - mb);
+    const ga = el("g", {}, svg);
+    for (const t of yt) { if (t < lo || t > hi) continue; const g = el("g", { class: "tick" }, ga); el("line", { x1: ml, x2: W - mr, y1: Y(t), y2: Y(t) }, g); const tx = el("text", { x: ml - 6, y: Y(t) + 3.5, "text-anchor": "end" }, g); tx.textContent = t.toFixed(1); }
+    for (const t of xt) { if (t > x1) continue; const tx = el("text", { x: X(t), y: H - mb + 15, "text-anchor": "middle" }, ga); tx.textContent = t >= 1000 ? (t / 1000) + "k" : t; }
+    el("line", { class: "base", x1: ml, x2: W - mr, y1: H - mb, y2: H - mb }, ga);
+    const xl = el("text", { x: W - mr, y: H - 4, "text-anchor": "end" }, ga); xl.textContent = "池平均 KB →";
+    const yl = el("text", { x: 4, y: 10, "text-anchor": "start" }, ga); yl.textContent = "準確率 %";
+    // pareto front
+    const front = rs.filter(r => !rs.some(o => o.pool_kb_mean <= r.pool_kb_mean && o.acc_prequential >= r.acc_prequential && (o.pool_kb_mean < r.pool_kb_mean || o.acc_prequential > r.acc_prequential)))
+      .sort((a, b) => a.pool_kb_mean - b.pool_kb_mean);
+    let d = "";
+    front.forEach((r, i) => {
+      const px = X(r.pool_kb_mean), py = Y(r.acc_prequential * 100);
+      d += i === 0 ? `M${px},${py}` : `H${px}V${py}`;
+    });
+    if (front.length) d += `H${W - mr}`;
+    el("path", { class: "front", d }, svg);
+    // points: coincident algorithm points (identical results) are spread sideways so none hides another
+    const pos = {};
+    const algoPts = ALGOS.map(m => rs.find(q => q.m === m)).filter(Boolean);
+    const clusters = [];
+    for (const r of algoPts) {
+      const px = X(r.pool_kb_mean), py = Y(r.acc_prequential * 100);
+      const c = clusters.find(c => Math.hypot(c.x - px, c.y - py) < 6);
+      if (c) c.items.push(r); else clusters.push({ x: px, y: py, items: [r] });
+    }
+    for (const c of clusters) c.items.forEach((r, i) => { pos[r.m] = [c.x + (i - (c.items.length - 1) / 2) * 11, c.y]; });
+    for (const m of ["entry", "control", "density", "rent", "freq"]) {
+      const r = rs.find(q => q.m === m); if (!r) continue;
+      const g = el("g", { class: "pt" }, svg);
+      const [px, py] = pos[m] || [X(r.pool_kb_mean), Y(r.acc_prequential * 100)];
+      el("circle", { class: "hit", cx: px, cy: py, r: 12 }, g);
+      marker(g, M[m].shape, px, py, M[m].color, 5.5);
+      bindTip(g, `${name} · ${M[m].label(BB)}${front.includes(r) ? "（在前緣上）" : ""}`, () => pointRows(r));
+    }
+    // direct label for the reference point only; the other shapes are in the legend
+    for (const m of ["control"]) {
+      const r = rs.find(q => q.m === m);
+      const px = X(r.pool_kb_mean), py = Y(r.acc_prequential * 100);
+      const right = px < W - 90;
+      const t = el("text", { x: right ? px + 10 : px - 10, y: py + (m === "control" ? -9 : 15), "text-anchor": right ? "start" : "end", style: "font-family:var(--font-body);font-size:10.5px;fill:var(--ink-2)" }, svg);
+      t.textContent = m === "control" ? "原始規則" : "無池";
+    }
+    host.appendChild(div);
+  }
+}
+
+/* dot plots (figure 2, 4) */
+function dotPlot(hostId, opts) {
+  const host = document.getElementById(hostId);
+  host.innerHTML = "";
+  const methods = opts.methods;
+  const W = 470, rowH = 50, ml = 170, mr = 14, mt = 8, mb = 26;
+  const H = mt + DS.length * rowH + mb;
+  const svg = el("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": opts.aria }, host);
+  const [lo, hi] = opts.domain;
+  const X = v => ml + (v - lo) / (hi - lo) * (W - ml - mr);
+  if (opts.band) el("rect", { x: X(-opts.band), y: mt, width: X(opts.band) - X(-opts.band), height: DS.length * rowH, fill: "var(--grid)", opacity: .7 }, svg);
+  for (const t of opts.ticks) {
+    const g = el("g", { class: "tick" }, svg);
+    el("line", { x1: X(t), x2: X(t), y1: mt, y2: mt + DS.length * rowH }, g);
+    const tx = el("text", { x: X(t), y: H - 8, "text-anchor": "middle" }, g); tx.textContent = opts.tickFmt(t);
+  }
+  if (opts.zero !== undefined) el("line", { class: "zero", x1: X(opts.zero), x2: X(opts.zero), y1: mt, y2: mt + DS.length * rowH }, svg);
+  DS.forEach(([ds, , tag], i) => {
+    const cy = mt + i * rowH + rowH / 2;
+    if (i > 0) el("line", { x1: 0, x2: W - mr, y1: mt + i * rowH, y2: mt + i * rowH, stroke: "var(--rule)" }, svg);
+    const lab = el("text", { class: "rowlab", x: 0, y: cy - 3 }, svg); lab.textContent = DS_SHORT[ds];
+    const rec = tag === "有重現";
+    const tg = el("text", { x: 0, y: cy + 13, style: `font-family:var(--font-body);font-size:10.5px;fill:${rec ? "var(--accent)" : "var(--muted)"};font-weight:${rec ? 700 : 400}` }, svg);
+    tg.textContent = rec ? "↻ 有重現" : tag === "無重現" ? "無重現" : "真實資料（重現未知）";
+    const n = methods.length;
+    methods.forEach((m, j) => {
+      const r = get(ds, BB, m); if (!r) return;
+      const v = opts.value(r); if (v == null) return;
+      const vy = cy + (j - (n - 1) / 2) * 8;
+      const vc = Math.max(lo, Math.min(hi, v));
+      const g = el("g", { class: "pt" }, svg);
+      el("circle", { class: "hit", cx: X(vc), cy: vy, r: 10 }, g);
+      marker(g, M[m].shape, X(vc), vy, M[m].color, 4.6);
+      bindTip(g, `${DS_SHORT[ds]} · ${M[m].label(BB)}`, () => pointRows(r));
+    });
+  });
+}
+function drawDots() {
+  legendInto("legend-2", ALGOS);
+  legendInto("legend-4", [...ALGOS, "entry"]);
+  const memRed = r => { const c = get(r.ds, r.bb, "control"); return (1 - r.pool_kb_mean / c.pool_kb_mean) * 100; };
+  const dAcc = r => { const c = get(r.ds, r.bb, "control"); return (r.acc_prequential - c.acc_prequential) * 100; };
+  dotPlot("mem-dots", { methods: ALGOS, value: memRed, domain: [0, 100], ticks: [0, 25, 50, 75, 100], tickFmt: t => t + "%", aria: "各資料集記憶體減少百分比" });
+  dotPlot("acc-dots", { methods: ALGOS, value: dAcc, domain: [-6, 2], ticks: [-6, -4, -2, 0, 2], tickFmt: t => (t > 0 ? "+" : "") + t, zero: 0, band: .3, aria: "各資料集準確率變化" });
+  dotPlot("regret-dots", { methods: [...ALGOS, "entry"], value: r => r.regret_rate == null ? null : r.regret_rate * 100, domain: [0, 80], ticks: [0, 20, 40, 60, 80], tickFmt: t => t + "%", aria: "各資料集後悔率" });
+  dotPlot("acc-dots-2", { methods: [...ALGOS, "entry"], value: dAcc, domain: [-6, 2], ticks: [-6, -4, -2, 0, 2], tickFmt: t => (t > 0 ? "+" : "") + t, zero: 0, band: .3, aria: "各資料集準確率變化含無池" });
+}
+
+/* figure 3: timeline */
+const TL_KEYS = [["det3_full_dual_adwin_lw1", "control"], ["lw1_entry_f15", "entry"], ["lw1_freq_b2", "freq"], ["lw1_rent_l10", "rent"], ["lw1_density_b2", "density"]];
+function drawTimeline() {
+  const host = document.getElementById("timeline");
+  host.innerHTML = "";
+  const saveBB = BB; BB = "lw1"; legendInto("legend-3", ["control", ...ALGOS, "entry"]); BB = saveBB;
+  const series = DATA.tl[TL_DS];
+  const W = 900, H = 310, ml = 52, mr = 16, mt = 24, mb = 30;
+  const svg = el("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "池記憶體時間序列" }, host);
+  const tMax = Math.max(...TL_KEYS.map(([k]) => series[k][series[k].length - 1][0]));
+  const kbMax = Math.max(...TL_KEYS.flatMap(([k]) => series[k].map(p => p[1])));
+  const yt = niceTicks(0, kbMax * 1.05, 5), xt = niceTicks(0, tMax, 6);
+  const y1 = yt[yt.length - 1];
+  const X = v => ml + v / tMax * (W - ml - mr);
+  const Y = v => H - mb - v / y1 * (H - mt - mb);
+  for (const t of yt) { const g = el("g", { class: "tick" }, svg); el("line", { x1: ml, x2: W - mr, y1: Y(t), y2: Y(t) }, g); const tx = el("text", { x: ml - 6, y: Y(t) + 3.5, "text-anchor": "end" }, g); tx.textContent = t >= 1000 ? (t / 1000) + "k" : t; }
+  for (const t of xt) { if (t > tMax) continue; const tx = el("text", { x: X(t), y: H - 10, "text-anchor": "middle" }, svg); tx.textContent = t >= 1000 ? (t / 1000) + "k" : t; }
+  el("line", { class: "base", x1: ml, x2: W - mr, y1: H - mb, y2: H - mb }, svg);
+  const yl = el("text", { x: 4, y: 10 }, svg); yl.textContent = "池記憶體 KB";
+  const xl = el("text", { x: W - mr, y: H - 10 + 0, "text-anchor": "end", dy: "-12" }, svg); xl.textContent = "樣本序號 →";
+  // a series identical to one drawn earlier is dashed so the earlier line shows through
+  const drawn = [], dupes = [];
+  for (const [k, m] of TL_KEYS) {
+    const pts = series[k];
+    let d = `M${X(pts[0][0])},${Y(pts[0][1])}`;
+    for (let i = 1; i < pts.length; i++) d += `H${X(pts[i][0])}V${Y(pts[i][1])}`;
+    d += `H${X(tMax)}`;
+    const twin = drawn.find(([k2]) => JSON.stringify(series[k2]) === JSON.stringify(pts));
+    if (twin) dupes.push([m, twin[1]]);
+    const dash = m === "entry" ? "5 3" : twin ? "7 7" : "none";
+    el("path", { d, fill: "none", stroke: M[m].color, "stroke-width": m === "control" || m === "entry" ? 1.5 : twin ? 2.5 : 2, "stroke-dasharray": dash, "stroke-linejoin": "round", opacity: m === "control" ? .85 : 1 }, svg);
+    drawn.push([k, m]);
+  }
+  const note = document.getElementById("tl-note");
+  note.hidden = !dupes.length;
+  note.textContent = dupes.map(([a, b]) => `${M[a].label("lw1")} 與 ${M[b].label("lw1")} 在這個資料集的結果完全相同，兩條線重合（${M[a].label("lw1")} 以虛線畫在上面）。`).join(" ");
+  // crosshair
+  const cross = el("line", { x1: 0, x2: 0, y1: mt, y2: H - mb, stroke: "var(--ink-2)", "stroke-width": 1, visibility: "hidden" }, svg);
+  const overlay = el("rect", { x: ml, y: mt, width: W - ml - mr, height: H - mt - mb, fill: "transparent", tabindex: 0, "aria-label": "移動游標或使用左右鍵查看各時間點的池大小" }, svg);
+  let kbT = Math.round(tMax / 2);
+  const valueAt = (pts, t) => { let v = pts[0][1]; for (const p of pts) { if (p[0] <= t) v = p[1]; else break; } return v; };
+  const show = (evt, t) => {
+    cross.setAttribute("x1", X(t)); cross.setAttribute("x2", X(t)); cross.setAttribute("visibility", "visible");
+    const rows = TL_KEYS.map(([k, m]) => [M[m].label("lw1"), fmtKB(valueAt(series[k], t))]);
+    showTip(evt, `第 ${t.toLocaleString()} 筆`, rows);
+  };
+  overlay.addEventListener("pointermove", e => {
+    const b = svg.getBoundingClientRect();
+    const sx = (e.clientX - b.left) / b.width * W;
+    const t = Math.max(0, Math.min(tMax, Math.round((sx - ml) / (W - ml - mr) * tMax)));
+    kbT = t; show(e, t);
+  });
+  overlay.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+  overlay.addEventListener("keydown", e => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    kbT = Math.max(0, Math.min(tMax, kbT + (e.key === "ArrowRight" ? 1 : -1) * Math.round(tMax / 50)));
+    show(e, kbT);
+  });
+  overlay.addEventListener("blur", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+}
+
+/* table */
+function drawTable() {
+  const t = document.getElementById("data-table");
+  const head = ["資料集", "設定", "準確率", "Δ 準確率", "池平均", "Δ 記憶體", "池峰值", "平均模型數", "後悔率"];
+  let html = "<thead><tr>" + head.map(h => `<th>${h}</th>`).join("") + "</tr></thead><tbody>";
+  const order = ["control", "freq", "rent", "density", "entry"];
+  for (const [ds, name] of DS) {
+    const c = get(ds, BB, "control");
+    order.forEach((m, i) => {
+      const r = get(ds, BB, m);
+      const da = (r.acc_prequential - c.acc_prequential) * 100;
+      const dk = (r.pool_kb_mean / c.pool_kb_mean - 1) * 100;
+      const isC = m === "control";
+      html += `<tr class="${i === 0 ? "grp" : ""}"><td class="lbl">${i === 0 ? name : ""}</td><td class="lbl">${M[m].label(BB)}</td>`
+        + `<td>${fmtPct(r.acc_prequential)}</td>`
+        + `<td class="${isC ? "" : da > 0.3 ? "up" : da < -0.3 ? "down" : ""}">${isC ? "—" : fmtPts(da)}</td>`
+        + `<td>${fmtKB(r.pool_kb_mean)}</td>`
+        + `<td>${isC ? "—" : dk.toFixed(0) + "%"}</td>`
+        + `<td>${fmtKB(r.pool_kb_peak)}</td>`
+        + `<td>${r.pool_slots_mean.toFixed(2)}</td>`
+        + `<td>${r.regret_rate == null ? "—" : (r.regret_rate * 100).toFixed(0) + "%"}</td></tr>`;
+    });
+  }
+  t.innerHTML = html + "</tbody>";
+}
+
+function drawAll() { drawPareto(); drawDots(); drawTable(); }
+
+document.querySelectorAll("[data-bb]").forEach(b => b.addEventListener("click", () => {
+  BB = b.dataset.bb;
+  try { localStorage.setItem("poolfade-mc-bb", BB); } catch (e) {}
+  document.querySelectorAll("[data-bb]").forEach(o => o.setAttribute("aria-pressed", String(o === b)));
+  drawAll();
+}));
+const tlSeg = document.getElementById("tl-seg");
+for (const [ds, name, tag] of DS) {
+  const b = document.createElement("button");
+  b.type = "button"; b.id = "tl-" + ds; b.dataset.ds = ds;
+  b.textContent = name + (tag === "有重現" ? " ↻" : "");
+  b.setAttribute("aria-pressed", String(ds === TL_DS));
+  b.addEventListener("click", () => {
+    TL_DS = ds;
+    tlSeg.querySelectorAll("button").forEach(o => o.setAttribute("aria-pressed", String(o === b)));
+    drawTimeline();
+  });
+  tlSeg.appendChild(b);
+}
+document.querySelectorAll("[data-bb]").forEach(o => o.setAttribute("aria-pressed", String(o.dataset.bb === BB)));
+drawAll();
+drawTimeline();
+</script>
+</body>
+</html>
